@@ -54,6 +54,10 @@ class ProfilesViewModel(private val repo: ProfileRepository) : ViewModel() {
             base.copy(exportJson = exp, importPreview = prev, importMessage = msg, busy = b)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ProfilesUiState())
 
+    fun ensureDefaultMapping() {
+        viewModelScope.launch { repo.ensureDefaultSiteMapping() }
+    }
+
     fun setQuery(q: String) { query.value = q }
     fun setCategory(c: String) { category.value = if (category.value == c) "" else c }
     fun setActive(id: String?) = repo.setActive(id)
