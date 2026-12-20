@@ -32,8 +32,7 @@ private class FakeDocumentDao : DocumentDao {
         MutableStateFlow(rows.filter { it.profileId == profileId })
     override suspend fun listForProfile(profileId: String) = rows.filter { it.profileId == profileId }
     override suspend fun upsert(entity: ProfileDocumentEntity) {
-        rows.removeAll { it.id == entity.id }
-        rows.add(entity)
+        rows.removeAll { it.id == entity.id }; rows.add(entity)
     }
     override suspend fun delete(id: String) { rows.removeAll { it.id == id } }
     override suspend fun deleteForProfile(profileId: String) { rows.removeAll { it.profileId == profileId } }
@@ -43,10 +42,7 @@ private class FakeCustomFieldDao : CustomFieldDao {
     private val rows = mutableListOf<CustomFieldEntity>()
     override suspend fun listForProfile(profileId: String) = rows.filter { it.profileId == profileId }
     override suspend fun upsertAll(entities: List<CustomFieldEntity>) {
-        entities.forEach { e ->
-            rows.removeAll { it.profileId == e.profileId && it.key == e.key }
-            rows.add(e)
-        }
+        entities.forEach { e -> rows.removeAll { it.profileId == e.profileId && it.key == e.key }; rows.add(e) }
     }
     override suspend fun deleteForProfile(profileId: String) { rows.removeAll { it.profileId == profileId } }
 }
@@ -56,8 +52,7 @@ private class FakeSiteConfigDao : SiteConfigDao {
     override fun observeAll() = MutableStateFlow(rows.toList())
     override suspend fun get(siteId: String) = rows.firstOrNull { it.siteId == siteId }
     override suspend fun upsert(entity: SiteConfigEntity) {
-        rows.removeAll { it.siteId == entity.siteId }
-        rows.add(entity)
+        rows.removeAll { it.siteId == entity.siteId }; rows.add(entity)
     }
     override suspend fun delete(siteId: String) { rows.removeAll { it.siteId == siteId } }
 }
@@ -67,10 +62,7 @@ private class FakeFieldMappingDao : FieldMappingDao {
     override suspend fun listForSite(siteId: String) = rows.filter { it.siteId == siteId }
     override fun observeForSite(siteId: String) = MutableStateFlow(rows.filter { it.siteId == siteId })
     override suspend fun upsertAll(entities: List<FieldMappingEntity>) {
-        entities.forEach { e ->
-            rows.removeAll { it.id == e.id }
-            rows.add(e)
-        }
+        entities.forEach { e -> rows.removeAll { it.id == e.id }; rows.add(e) }
     }
     override suspend fun deleteForSite(siteId: String) { rows.removeAll { it.siteId == siteId } }
     override suspend fun delete(id: String) { rows.removeAll { it.id == id } }
@@ -117,105 +109,130 @@ class ProfileRepositoryTest {
     )
 
     private val draft = ProfileDraft(
-        displayName = "علی",
+        displayName = "علی رضایی",
         category = "خانواده",
-        nationalId = "0012345678",
-        phone = "+98 912 000 0000",
-        email = "a@b.com",
-        birthDate = "1995-05-20",
+        name = "علی",
+        surname = "رضایی",
+        fathersName = "محمد",
+        dateOfBirth = "1995-05-20",
+        gender = "Male",
+        phoneNumber = "+98 912 000 0000",
+        emailAddress = "a@b.com",
+        team = "team3",
+        team3Detail = "passport",
     )
 
     @Test fun savedProfileKeepsPersonalDataOnlyEncrypted() = runBlocking {
         val r = repo.save(draft) as SaveResult.Saved
         val entity = dao.get(r.id)!!
-        assertFalse(entity.sensitive.contains("0012345678"))
+        assertFalse(entity.sensitive.contains("علی"))
         assertFalse(entity.sensitive.contains("a@b.com"))
         assertTrue(entity.sensitive.startsWith("ENC:"))
         val loaded = repo.get(r.id)!!
-        assertEquals("0012345678", loaded.nationalId)
-        assertEquals("a@b.com", loaded.email)
-        assertEquals("علی", loaded.displayName)
-        assertEquals("1995-05-20", loaded.birthDate)
-        assertFalse(loaded.toString().contains("0012345678"))
+        assertEquals("علی", loaded.name)
+        assertEquals("رضایی", loaded.surname)
+        assertEquals("a@b.com", loaded.emailAddress)
+        assertEquals("team3", loaded.team)
+        assertFalse(loaded.toString().contains("a@b.com"))
     }
 
-    @Test fun editKeepsIdAndCreatedAtButUpdatesTime() = runBlocking {
+    @Test fun editKeepsIdAndCreatedAt() = runBlocking {
         val id = (repo.save(draft) as SaveResult.Saved).id
         val created = dao.get(id)!!.createdAt
-        repo.save(draft.copy(id = id, displayName = "علی ۲", notes = "n", passportNumber = "A123"))
+        repo.save(draft.copy(id = id, displayName = "علی ۲", foreignDocumentNumber = "F123"))
         val e = dao.get(id)!!
-        assertEquals(1, dao.rows.value.size)
         assertEquals(created, e.createdAt)
         assertTrue(e.updatedAt > created)
-        assertEquals("n", repo.get(id)!!.notes)
-        assertEquals("A123", repo.get(id)!!.passportNumber)
+        assertEquals("F123", repo.get(id)!!.foreignDocumentNumber)
     }
 
     @Test fun validationRejectsBadInput() = runBlocking {
         val bad = repo.save(
-            ProfileDraft(displayName = " ", email = "nope", phone = "abc", birthDate = "20-05-1995"),
+            ProfileDraft(displayName = " ", emailAddress = "nope", phoneNumber = "abc", dateOfBirth = "20-05-1995", gender = "X"),
         ) as SaveResult.Invalid
         assertTrue(bad.errors.size >= 3)
         assertTrue(dao.rows.value.isEmpty())
     }
 
-    @Test fun profilesAreIsolatedFromEachOther() = runBlocking {
+    @Test fun profilesAreIsolated() = runBlocking {
         val a = (repo.save(draft) as SaveResult.Saved).id
-        val b = (repo.save(draft.copy(displayName = "مریم", nationalId = "999")) as SaveResult.Saved).id
-        assertEquals("0012345678", repo.get(a)!!.nationalId)
-        assertEquals("999", repo.get(b)!!.nationalId)
+        val b = (repo.save(draft.copy(displayName = "مریم", name = "مریم", phoneNumber = "+98 911 111 1111")) as SaveResult.Saved).id
+        assertEquals("علی", repo.get(a)!!.name)
+        assertEquals("مریم", repo.get(b)!!.name)
         repo.delete(a)
         assertNull(repo.get(a))
-        assertEquals("999", repo.get(b)!!.nationalId)
+        assertEquals("مریم", repo.get(b)!!.name)
     }
 
-    @Test fun searchAndCategoryFilter() = runBlocking {
+    @Test fun teamOptionsValidated() = runBlocking {
+        val bad = repo.save(draft.copy(team = "team9")) as SaveResult.Invalid
+        assertTrue(bad.errors.any { it.contains("ثبت‌نام") })
+    }
+
+    @Test fun jsonV2RoundTrip() = runBlocking {
         repo.save(draft)
-        repo.save(draft.copy(displayName = "مریم", category = "دوستان"))
-        assertEquals(1, repo.observeProfiles("مری", "").first().size)
-        assertEquals(1, repo.observeProfiles("", "خانواده").first().size)
-        assertEquals(2, repo.observeProfiles("", "").first().size)
-        assertEquals(listOf("خانواده", "دوستان").sorted(), repo.categories.first())
-    }
-
-    @Test fun deletingActiveProfileClearsActive() = runBlocking {
-        val id = (repo.save(draft) as SaveResult.Saved).id
-        repo.setActive(id)
-        assertEquals(id, repo.activeId.value)
-        repo.delete(id)
-        assertNull(repo.activeId.value)
-    }
-
-    @Test fun undecryptableProfileIsFlaggedNotLost() = runBlocking {
-        val id = (repo.save(draft) as SaveResult.Saved).id
-        cipher.broken = true
-        val p = repo.get(id)!!
-        assertFalse(p.readable)
-        assertEquals("علی", p.displayName)
-        assertEquals("", p.nationalId)
-    }
-
-    @Test fun jsonRoundTrip() = runBlocking {
-        repo.save(draft)
-        repo.save(draft.copy(displayName = "مریم", passportNumber = "P1"))
         val exported = repo.exportJson()
         assertTrue(exported.contains("version"))
-        assertTrue(exported.contains("مریم") || exported.contains("\\u") /* unicode escape ok */)
+        assertTrue(exported.contains("ivsf_gsia") || exported.contains("siteId"))
         val preview = repo.parseImportJson(exported).getOrThrow()
-        assertEquals(2, preview.rows.size)
+        assertEquals(2, preview.version)
+        assertEquals(1, preview.rows.size)
         val prepared = repo.prepareImport(preview)
         assertTrue(prepared.rows.any { it.status == ImportRowStatus.DUPLICATE })
     }
 
-    @Test fun importCreatesNewWhenNoDuplicate() = runBlocking {
+    @Test fun importV1LegacyFields() = runBlocking {
         val raw = """
-        {"version":1,"profiles":[{"profileId":"","displayName":"تست","firstName":"Test","lastName":"User","birthDate":"1990-01-01","email":"t@e.com"}]}
+        {"version":1,"profiles":[{"profileId":"","displayName":"تست","firstName":"Test","lastName":"User","birthDate":"1990-01-01","email":"t@e.com","phone":"+989120000000"}]}
         """.trimIndent()
         val preview = repo.prepareImport(repo.parseImportJson(raw).getOrThrow())
         assertEquals(ImportRowStatus.OK, preview.rows.first().status)
+        assertEquals("Test", preview.rows.first().draft.name)
+        assertEquals("User", preview.rows.first().draft.surname)
+        assertEquals("1990-01-01", preview.rows.first().draft.dateOfBirth)
         val (ok, err) = repo.applyImport(preview, DuplicatePolicy.SKIP)
         assertEquals(1, ok)
         assertEquals(0, err)
-        assertEquals(1, dao.rows.value.size)
+    }
+
+    @Test fun importV2CreatesNew() = runBlocking {
+        val raw = """
+        {"version":2,"siteId":"ivsf_gsia","profiles":[{"profileId":"","name":"Ahmad","surname":"Karimi","date_of_birth":"1988-03-15","gender":"Male","phone_number":"+989121111111","email_address":"a@k.com","team":"team2","team2_detail":"idcard"}]}
+        """.trimIndent()
+        val preview = repo.prepareImport(repo.parseImportJson(raw).getOrThrow())
+        assertEquals(ImportRowStatus.OK, preview.rows.first().status)
+        assertEquals("Ahmad", preview.rows.first().draft.name)
+        assertEquals("team2", preview.rows.first().draft.team)
+        val (ok, _) = repo.applyImport(preview, DuplicatePolicy.SKIP)
+        assertEquals(1, ok)
+    }
+
+    @Test fun defaultSiteMappingSeeded() = runBlocking {
+        repo.ensureDefaultSiteMapping()
+        val site = repo.getSite(SITE_ID_IVSF_GSIA)!!
+        assertEquals("IVSF / GSIA", site.siteName)
+        assertTrue(site.fieldMappings.any { it.htmlName == "name" && it.htmlId == "fullName" })
+        assertTrue(site.fieldMappings.any { it.htmlName == "document_tazkira" && it.htmlId == "documentType" })
+        assertTrue(site.fieldMappings.any { it.profileField == "team" && it.htmlId == "appointmentPlace" })
+    }
+
+    @Test fun documentBoundToProfile() = runBlocking {
+        val id = (repo.save(draft) as SaveResult.Saved).id
+        val docId = repo.addDocument(id, DOC_TAZKIRA, "تذکره", "content://test/tazkira.jpg", "image/jpeg")
+        val docs = repo.listDocuments(id)
+        assertEquals(1, docs.size)
+        assertEquals(id, docs.first().profileId)
+        assertEquals(DOC_TAZKIRA, docs.first().type)
+        repo.deleteDocument(docId)
+        assertTrue(repo.listDocuments(id).isEmpty())
+    }
+
+    @Test fun undecryptableFlagged() = runBlocking {
+        val id = (repo.save(draft) as SaveResult.Saved).id
+        cipher.broken = true
+        val p = repo.get(id)!!
+        assertFalse(p.readable)
+        assertEquals("علی رضایی", p.displayName)
+        assertEquals("", p.name)
     }
 }

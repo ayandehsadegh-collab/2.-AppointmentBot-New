@@ -3,48 +3,45 @@
 اپلیکیشن اندروید مدیریت پروفایل‌ها و پیگیری نوبت‌ها (رابط فارسی راست‌چین).
 
 ## فناوری‌ها
-- Kotlin
-- Jetpack Compose و Material 3
-- Room + Android Keystore (رمزنگاری اطلاعات حساس)
-- Retrofit / OkHttp (CapMonster)
+- Kotlin · Jetpack Compose · Material 3
+- Room + Android Keystore
+- Retrofit / CapMonster API
 - حداقل Android 8.0 (API 26)
 
-## امکانات فعلی
+## مدل پروفایل (هم‌تراز فرم واقعی سایت)
 
-### پروفایل‌ها
-- ایجاد دستی با فیلدهای کامل (نام، شناسنامه، ملی، پاسپورت، تاریخ‌ها، آدرس، تلفن، ایمیل، فیلدهای سفارشی و …)
-- هر پروفایل شناسه مستقل دارد؛ اطلاعات پروفایل‌ها با هم ترکیب نمی‌شوند
-- ورود از فایل JSON با پیش‌نمایش، تشخیص تکراری، سیاست رد / جایگزینی / ادغام
-- خروجی JSON از تمام پروفایل‌ها
-- ذخیره‌سازی رمزنگاری‌شده با Android Keystore
+فیلدها مطابق `name` / `id` فرم HTML سایت IVSF/GSIA هستند، از جمله:
 
-### مدارک (پایه)
-- اتصال سند به `profileId` (پاسپورت، کارت ملی، عکس، PDF، سفارشی)
-- جلوگیری از اتصال اشتباه مدرک به پروفایل دیگر در لایهٔ دیتابیس
+`name`, `surname`, `fathers_name`, `grandfathers_name`, `mothers_name`, `date_of_birth`, `gender`, `occupation`, `religion`, `country`, `province`, `city`, `duration_of_residence_abroad`, `last_return_date_to_afghanistan`, `current_residenced`, `Number_of_children`, `Ch_names`, `marital_status`, `mother_tongue`, `thumbprint`, `phone_number`, `email_address`, `post_address`, `team`, `team2_detail`, `team3_detail`, `foreign_document_number`, `document_tazkira`
 
-### نگاشت سایت (پایه قابل تنظیم)
-- جداول `SiteConfig` و `FieldMapping`
-- ذخیره/خواندن نگاشت فیلد پروفایل ↔ name/id/selector فرم
-- Import/Export تنظیمات نگاشت به JSON
-- **هیچ name/id واقعی سایت در کد hardcode نشده** — تا مشخصات رسمی سایت داده نشود، سیستم خالی و قابل تنظیم است
+### JSON
+- **نسخه 2** با `siteId: "ivsf_gsia"`
+- Import نسخه 1 (فیلدهای قدیمی firstName/…) با مهاجرت خودکار پشتیبانی می‌شود
+- پیش‌نمایش، تشخیص تکراری، سیاست رد / جایگزینی / ادغام
+
+### نگاشت فرم
+- نگاشت پیش‌فرض `ivsf_gsia` در اولین اجرا در دیتابیس ذخیره می‌شود
+- قابل ویرایش / Export / Import از طریق مدل `SiteConfig` + `FieldMapping`
+- پر کردن فرم فقط از طریق name/id تعریف‌شده؛ بدون selector مبهم
+
+### UI پروفایل
+بخش‌ها: شخصی · تولد · سکونت · خانواده · ارتباط · محل ثبت‌نام (team2 زاهدان / team3 مشهد) · سفارشی  
+Dropdown برای جنسیت، شغل، تأهل، محل ثبت‌نام
+
+### مدارک
+نوع استاندارد `document_tazkira` به `profileId` متصل است (جدول `profile_documents`)
 
 ### CapMonster
-- حل CAPTCHA 
+حل CAPTCHA از طریق API (نه دستی)
 
-## ساخت Debug APK با GitHub Actions
-با هر Push به `main` یا از **Actions → Build Debug APK → Run workflow**:
+## ساخت APK
+Push به `main` یا **Actions → Build Debug APK → Run workflow** → Artifact `AppointmentBot-debug-apk`
 
-1. اجرای موفق را در Actions باز کنید.
-2. Artifact با نام `AppointmentBot-debug-apk` را دانلود کنید.
-3. داخل ZIP فایل `app-debug.apk` است.
+## باقی‌مانده
+- Import/Export کامل Excel (XLSX)
+- UI انتخاب فایل مدرک + پیش‌نمایش
+- WebView + اعمال نگاشت روی فرم + پیش‌نمایش قبل از ارسال
+- زمان‌بندی
 
-## در حال توسعه / بعدی
-- ورود کامل Excel (XLSX) با SAF + نگاشت ستون‌ها + قالب استاندارد
-- صفحه مدیریت مدارک با انتخاب فایل از حافظه
-- WebView داخلی + پر کردن فرم بر اساس نگاشت (با تأیید و پیش‌نمایش)
-- پیش‌نمایش قبل از ارسال (جدول اعتبارسنجی فیلدها)
-- زمان‌بندی و یادآوری
-
-## هشدار امنیتی
-مخزن Public است. هیچ رمز، توکن، اطلاعات شخصی یا مدرک واقعی را در مخزن قرار ندهید.
-برنامه برای دور زدن کنترل‌های امنیتی سایت طراحی نمی‌شود؛ تکمیل فرم فقط از طریق جریان مجاز سایت و نگاشت تعریف‌شده توسط کاربر انجام می‌شود.
+## امنیت
+مخزن Public است. رمز، توکن و مدارک واقعی را commit نکنید. ارسال فقط در جریان مجاز سایت.
