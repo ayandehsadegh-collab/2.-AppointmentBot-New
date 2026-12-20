@@ -2,6 +2,7 @@ package com.appointmentbot
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,6 +14,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalLayoutDirection
+import com.appointmentbot.capmonster.ui.CapMonsterSettingsRoute
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -25,9 +27,14 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 private fun AppointmentBotApp() {
     var selected by remember { mutableStateOf("خانه") }
+    var showCapMonster by remember { mutableStateOf(false) }
+    BackHandler(enabled = showCapMonster) { showCapMonster = false }
     val sections = listOf("خانه", "پروفایل‌ها", "مرورگر", "زمان‌بندی", "تنظیمات")
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         MaterialTheme(colorScheme = lightColorScheme()) {
+          if (showCapMonster) {
+            CapMonsterSettingsRoute(onBack = { showCapMonster = false })
+          } else {
             Scaffold(
                 topBar = { TopAppBar(title = { Text("مدیریت نوبت", fontWeight = FontWeight.Bold) }) },
                 bottomBar = {
@@ -61,6 +68,13 @@ private fun AppointmentBotApp() {
                             }
                         }
                     }
+                    if (selected == "تنظیمات") {
+                        item {
+                            Button(onClick = { showCapMonster = true }, modifier = Modifier.fillMaxWidth()) {
+                                Text("تنظیمات CapMonster")
+                            }
+                        }
+                    }
                     item {
                         Text("امکانات در حال توسعه", style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold)
@@ -78,6 +92,7 @@ private fun AppointmentBotApp() {
                     }
                 }
             }
+          }
         }
     }
 }

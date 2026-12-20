@@ -1,0 +1,16 @@
+# Build outputs
+build/
+.gradle/
+*.apk
+*.aab
+# Local / secrets (never commit)
+local.properties
+*.jks
+*.keystore
+.env
+*.pem
+secrets.*
+# IDE
+.idea/
+*.iml
+.DS_Store
