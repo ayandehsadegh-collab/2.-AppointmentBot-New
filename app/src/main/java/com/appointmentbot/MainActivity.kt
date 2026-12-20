@@ -1,0 +1,90 @@
+package com.appointmentbot
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalLayoutDirection
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { AppointmentBotApp() }
+    }
+}
+
+@Composable
+private fun AppointmentBotApp() {
+    var selected by remember { mutableStateOf("خانه") }
+    val sections = listOf("خانه", "پروفایل‌ها", "مرورگر", "زمان‌بندی", "تنظیمات")
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        MaterialTheme(colorScheme = lightColorScheme()) {
+            Scaffold(
+                topBar = { TopAppBar(title = { Text("مدیریت نوبت", fontWeight = FontWeight.Bold) }) },
+                bottomBar = {
+                    NavigationBar {
+                        sections.forEach { item ->
+                            NavigationBarItem(
+                                selected = selected == item,
+                                onClick = { selected = item },
+                                icon = { Text("•") },
+                                label = { Text(item) }
+                            )
+                        }
+                    }
+                }
+            ) { padding ->
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        Text("خوش آمدید", style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold)
+                        Text("نسخه پایه برنامه برای مدیریت پروفایل‌ها و پیگیری نوبت‌ها")
+                    }
+                    item {
+                        Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(selected, style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.SemiBold)
+                                Text(sectionDescription(selected))
+                            }
+                        }
+                    }
+                    item {
+                        Text("امکانات در حال توسعه", style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold)
+                        listOf(
+                            "مدیریت چند پروفایل و مدارک هر متقاضی",
+                            "ورود و خروجی اطلاعات JSON و Excel",
+                            "انتخاب تصویر برای فیلدهای بارگذاری مدارک",
+                            "مرورگر داخلی با تأیید دستی کاربر",
+                            "یادآوری زمان‌ها و گزارش وضعیت"
+                        ).forEach { feature ->
+                            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                                Text("•  $feature", Modifier.padding(14.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun sectionDescription(section: String): String = when (section) {
+    "پروفایل‌ها" -> "در این بخش پروفایل‌ها، اطلاعات و مدارک هر متقاضی مدیریت خواهند شد."
+    "مرورگر" -> "نشانی وب‌سایت بعداً اضافه می‌شود. CAPTCHA و تأییدهای امنیتی دستی خواهند بود."
+    "زمان‌بندی" -> "یادآوری‌ها و زمان‌های پیگیری در این بخش نمایش داده می‌شوند."
+    "تنظیمات" -> "تنظیمات زبان، پشتیبان‌گیری و نشانی وب‌سایت در این قسمت قرار می‌گیرند."
+    else -> "نمای کلی برنامه و دسترسی سریع به بخش‌های اصلی."
+}
