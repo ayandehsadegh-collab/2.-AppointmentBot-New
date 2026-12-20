@@ -2,7 +2,6 @@ package com.appointmentbot.browser
 
 import com.appointmentbot.profiles.FieldMapping
 import com.appointmentbot.profiles.Profile
-import com.appointmentbot.profiles.ProfileRepository
 
 enum class FillStatus {
     OK, MISSING_VALUE, INVALID, NOT_FOUND, NEEDS_REVIEW, FILE
@@ -35,10 +34,6 @@ object FormFillPlanner {
     fun plan(
         profile: Profile,
         mappings: List<FieldMapping>,
-        values: Map<String, String> = ProfileRepository::class.java.let {
-            // values provided by caller via repo.profileFieldValues
-            emptyMap()
-        },
         fieldValues: Map<String, String>,
         hasTazkiraDocument: Boolean,
     ): FillPlan {
@@ -92,7 +87,6 @@ object FormFillPlanner {
         }
     }
 
-    /** JS that fills inputs by exact name or id from the plan (non-file fields only). */
     fun buildFillJavaScript(plan: FillPlan): String {
         val items = plan.rows.filter {
             it.status == FillStatus.OK && it.inputType != "file" && it.rawValue.isNotBlank()
@@ -108,7 +102,7 @@ object FormFillPlanner {
         (function(){
           var items = [$jsonItems];
           var results = [];
-          function setVal(el, value, type) {
+          function setVal(el, value) {
             if (!el) return false;
             try {
               if (el.tagName === 'SELECT') {
@@ -135,7 +129,7 @@ object FormFillPlanner {
             var el = null;
             if (it.id) el = document.getElementById(it.id);
             if (!el && it.name) el = document.querySelector('[name="'+it.name+'"]');
-            var ok = setVal(el, it.value, it.type);
+            var ok = setVal(el, it.value);
             results.push({name: it.name, id: it.id, ok: !!ok, found: !!el});
           });
           return JSON.stringify(results);

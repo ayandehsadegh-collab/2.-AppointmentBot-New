@@ -14,6 +14,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalLayoutDirection
+import com.appointmentbot.browser.BrowserRoute
 import com.appointmentbot.capmonster.ui.CapMonsterSettingsRoute
 import com.appointmentbot.profiles.ui.ProfilesRoute
 
@@ -33,77 +34,90 @@ private fun AppointmentBotApp() {
     val sections = listOf("خانه", "پروفایل‌ها", "مرورگر", "زمان‌بندی", "تنظیمات")
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         MaterialTheme(colorScheme = lightColorScheme()) {
-          if (showCapMonster) {
-            CapMonsterSettingsRoute(onBack = { showCapMonster = false })
-          } else {
-            Scaffold(
-                topBar = { TopAppBar(title = { Text("مدیریت نوبت", fontWeight = FontWeight.Bold) }) },
-                bottomBar = {
-                    NavigationBar {
-                        sections.forEach { item ->
-                            NavigationBarItem(
-                                selected = selected == item,
-                                onClick = { selected = item },
-                                icon = { Text("•") },
-                                label = { Text(item) }
-                            )
-                        }
-                    }
-                }
-            ) { padding ->
-              if (selected == "پروفایل‌ها") {
-                ProfilesRoute(Modifier.padding(padding))
-              } else LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    item {
-                        Text("خوش آمدید", style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold)
-                        Text("نسخه پایه برنامه برای مدیریت پروفایل‌ها و پیگیری نوبت‌ها")
-                    }
-                    item {
-                        Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(selected, style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.SemiBold)
-                                Text(sectionDescription(selected))
+            if (showCapMonster) {
+                CapMonsterSettingsRoute(onBack = { showCapMonster = false })
+            } else {
+                Scaffold(
+                    topBar = { TopAppBar(title = { Text("مدیریت نوبت", fontWeight = FontWeight.Bold) }) },
+                    bottomBar = {
+                        NavigationBar {
+                            sections.forEach { item ->
+                                NavigationBarItem(
+                                    selected = selected == item,
+                                    onClick = { selected = item },
+                                    icon = { Text("•") },
+                                    label = { Text(item) },
+                                )
                             }
                         }
-                    }
-                    if (selected == "تنظیمات") {
-                        item {
-                            Button(onClick = { showCapMonster = true }, modifier = Modifier.fillMaxWidth()) {
-                                Text("تنظیمات CapMonster")
-                            }
-                        }
-                    }
-                    item {
-                        Text("امکانات در حال توسعه", style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold)
-                        listOf(
-                            "مدیریت چند پروفایل و مدارک هر متقاضی",
-                            "ورود و خروجی اطلاعات JSON و Excel",
-                            "انتخاب تصویر برای فیلدهای بارگذاری مدارک",
-                            "مرورگر داخلی با تأیید دستی کاربر",
-                            "یادآوری زمان‌ها و گزارش وضعیت"
-                        ).forEach { feature ->
-                            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                                Text("•  $feature", Modifier.padding(14.dp))
-                            }
-                        }
+                    },
+                ) { padding ->
+                    when (selected) {
+                        "پروفایل‌ها" -> ProfilesRoute(Modifier.padding(padding))
+                        "مرورگر" -> BrowserRoute(Modifier.padding(padding))
+                        else -> HomePane(
+                            selected = selected,
+                            modifier = Modifier.padding(padding),
+                            onCapMonster = { showCapMonster = true },
+                        )
                     }
                 }
             }
-          }
+        }
+    }
+}
+
+@Composable
+private fun HomePane(selected: String, modifier: Modifier, onCapMonster: () -> Unit) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Text("خوش آمدید", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text("مدیریت پروفایل‌ها، مدارک و تکمیل فرم سایت")
+        }
+        item {
+            Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(selected, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text(sectionDescription(selected))
+                }
+            }
+        }
+        if (selected == "تنظیمات") {
+            item {
+                Button(onClick = onCapMonster, modifier = Modifier.fillMaxWidth()) {
+                    Text("تنظیمات CapMonster (حل CAPTCHA)")
+                }
+            }
+        }
+        if (selected == "زمان‌بندی") {
+            item {
+                Text("یادآوری‌های زمان‌بندی به‌زودی در این بخش فعال می‌شود. فعلاً از پروفایل فعال و مرورگر استفاده کنید.")
+            }
+        }
+        item {
+            Text("وضعیت قابلیت‌ها", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            listOf(
+                "پروفایل کامل هم‌تراز فرم سایت + JSON v2",
+                "ورود/خروج CSV سازگار با Excel",
+                "مدارک متصل به profileId (تذکره)",
+                "مرورگر داخلی + پیش‌نمایش و اعمال فیلدها",
+                "CapMonster برای حل CAPTCHA",
+            ).forEach { feature ->
+                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                    Text("•  $feature", Modifier.padding(14.dp))
+                }
+            }
         }
     }
 }
 
 private fun sectionDescription(section: String): String = when (section) {
-    "پروفایل‌ها" -> "در این بخش پروفایل‌ها، اطلاعات و مدارک هر متقاضی مدیریت خواهند شد."
-    "مرورگر" -> "نشانی وب‌سایت بعداً اضافه می‌شود. CAPTCHA و تأییدهای امنیتی دستی خواهند بود."
-    "زمان‌بندی" -> "یادآوری‌ها و زمان‌های پیگیری در این بخش نمایش داده می‌شوند."
-    "تنظیمات" -> "تنظیمات زبان، پشتیبان‌گیری و نشانی وب‌سایت در این قسمت قرار می‌گیرند."
-    else -> "نمای کلی برنامه و دسترسی سریع به بخش‌های اصلی."
+    "پروفایل‌ها" -> "ساخت، ویرایش، ورود JSON/CSV و مدیریت مدارک هر متقاضی."
+    "مرورگر" -> "بارگذاری سایت، پیش‌نمایش مقادیر پروفایل فعال، اعمال روی فیلدهای فرم با نگاشت ذخیره‌شده."
+    "زمان‌بندی" -> "یادآوری‌ها و گزارش وضعیت (در حال تکمیل)."
+    "تنظیمات" -> "CapMonster و تنظیمات برنامه."
+    else -> "نمای کلی برنامه."
 }
