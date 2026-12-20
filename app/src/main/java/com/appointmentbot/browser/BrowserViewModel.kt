@@ -34,17 +34,17 @@ class BrowserViewModel(private val repo: ProfileRepository) : ViewModel() {
     private val message = MutableStateFlow<String?>(null)
     private val tazkiraUri = MutableStateFlow<String?>(null)
 
-    val uiState: StateFlow<BrowserUiState> = combine(
-        url, activeProfile, fillPlan, loading, message, tazkiraUri,
-    ) { arr ->
-        @Suppress("UNCHECKED_CAST")
+    private val core = combine(url, activeProfile, fillPlan) { u, p, f -> Triple(u, p, f) }
+    private val flags = combine(loading, message, tazkiraUri) { l, m, t -> Triple(l, m, t) }
+
+    val uiState: StateFlow<BrowserUiState> = combine(core, flags) { c, f ->
         BrowserUiState(
-            url = arr[0] as String,
-            activeProfile = arr[1] as Profile?,
-            fillPlan = arr[2] as FillPlan?,
-            loading = arr[3] as Boolean,
-            message = arr[4] as String?,
-            tazkiraUri = arr[5] as String?,
+            url = c.first,
+            activeProfile = c.second,
+            fillPlan = c.third,
+            loading = f.first,
+            message = f.second,
+            tazkiraUri = f.third,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BrowserUiState())
 
@@ -103,7 +103,7 @@ class BrowserViewModel(private val repo: ProfileRepository) : ViewModel() {
     fun onFillResult(raw: String?) {
         val cleaned = raw?.trim()?.removeSurrounding("\"")?.replace("\\\"", "\"")
         message.value = if (cleaned.isNullOrBlank() || cleaned == "null") {
-            "اعمال انجام شد (نتیجه خالی از صفحه)."
+            "اعمال انجام شد."
         } else {
             "نتیجه پر کردن فرم: $cleaned"
         }

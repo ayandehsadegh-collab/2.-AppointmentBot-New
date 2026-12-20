@@ -5,8 +5,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.appointmentbot.profiles.DOC_TAZKIRA
 import com.appointmentbot.profiles.DuplicatePolicy
+import com.appointmentbot.profiles.ExcelCsvSupport
 import com.appointmentbot.profiles.ImportPreview
+import com.appointmentbot.profiles.ImportPreviewRow
+import com.appointmentbot.profiles.ImportRowStatus
 import com.appointmentbot.profiles.Profile
 import com.appointmentbot.profiles.ProfileDraft
 import com.appointmentbot.profiles.ProfileRepository
@@ -28,6 +32,7 @@ data class ProfilesUiState(
     val query: String = "",
     val category: String = "",
     val exportJson: String? = null,
+    val exportCsv: String? = null,
     val importPreview: ImportPreview? = null,
     val importMessage: String? = null,
     val busy: Boolean = false,
@@ -38,6 +43,7 @@ class ProfilesViewModel(private val repo: ProfileRepository) : ViewModel() {
     private val query = MutableStateFlow("")
     private val category = MutableStateFlow("")
     private val exportJson = MutableStateFlow<String?>(null)
+    private val exportCsv = MutableStateFlow<String?>(null)
     private val importPreview = MutableStateFlow<ImportPreview?>(null)
     private val importMessage = MutableStateFlow<String?>(null)
     private val busy = MutableStateFlow(false)
@@ -49,9 +55,17 @@ class ProfilesViewModel(private val repo: ProfileRepository) : ViewModel() {
         ProfilesUiState(profiles = p, categories = cats, activeId = active, query = q, category = c)
     }
 
+    private val exportState = combine(exportJson, exportCsv) { j, c -> j to c }
+
     val uiState: StateFlow<ProfilesUiState> =
-        combine(listState, exportJson, importPreview, importMessage, busy) { base, exp, prev, msg, b ->
-            base.copy(exportJson = exp, importPreview = prev, importMessage = msg, busy = b)
+        combine(listState, exportState, importPreview, importMessage, busy) { base, exp, prev, msg, b ->
+            base.copy(
+                exportJson = exp.first,
+                exportCsv = exp.second,
+                importPreview = prev,
+                importMessage = msg,
+                busy = b,
+            )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ProfilesUiState())
 
     fun ensureDefaultMapping() {
@@ -62,7 +76,7 @@ class ProfilesViewModel(private val repo: ProfileRepository) : ViewModel() {
     fun setCategory(c: String) { category.value = if (category.value == c) "" else c }
     fun setActive(id: String?) = repo.setActive(id)
     fun delete(id: String) { viewModelScope.launch { repo.delete(id) } }
-    fun clearExport() { exportJson.value = null }
+    fun clearExport() { exportJson.value = null; exportCsv.value = null }
     fun clearImport() { importPreview.value = null; importMessage.value = null }
 
     fun save(draft: ProfileDraft, onDone: (List<String>) -> Unit) {
@@ -79,6 +93,7 @@ class ProfilesViewModel(private val repo: ProfileRepository) : ViewModel() {
             busy.value = true
             try {
                 exportJson.value = repo.exportJson()
+                exportCsv.value = ExcelCsvSupport.exportCsv(repo.getAll().filter { it.readable })
             } finally {
                 busy.value = false
             }
@@ -97,6 +112,40 @@ class ProfilesViewModel(private val repo: ProfileRepository) : ViewModel() {
                 } else {
                     importPreview.value = repo.prepareImport(parsed.getOrThrow())
                 }
+            } finally {
+                busy.value = false
+            }
+        }
+    }
+
+    fun loadImportCsv(raw: String, fileName: String = "import.csv") {
+        viewModelScope.launch {
+            busy.value = true
+            importMessage.value = null
+            try {
+                val drafts = ExcelCsvSupport.parseCsv(raw)
+                if (drafts.isEmpty()) {
+                    importMessage.value = "هیچ ردیفی در CSV نبود."
+                    importPreview.value = null
+                    return@launch
+                }
+                val rows = drafts.mapIndexed { i, draft ->
+                    val errors = repo.validate(draft.copy(displayName = draft.displayName.ifBlank { "پروفایل ${i + 1}" }))
+                    val isEmpty = listOf(draft.name, draft.surname, draft.phoneNumber, draft.emailAddress).all { it.isBlank() }
+                    ImportPreviewRow(
+                        index = i,
+                        draft = draft.copy(displayName = draft.displayName.ifBlank { "پروفایل ${i + 1}" }),
+                        status = when {
+                            isEmpty -> ImportRowStatus.EMPTY
+                            errors.isNotEmpty() -> ImportRowStatus.INVALID
+                            else -> ImportRowStatus.OK
+                        },
+                        message = errors.joinToString("؛ "),
+                    )
+                }
+                importPreview.value = repo.prepareImport(ImportPreview(rows = rows, version = 2))
+            } catch (e: Exception) {
+                importMessage.value = e.message ?: "خطا در خواندن CSV"
             } finally {
                 busy.value = false
             }
@@ -124,11 +173,19 @@ class ProfilesViewModel(private val repo: ProfileRepository) : ViewModel() {
         }
     }
 
+    fun attachTazkira(profileId: String, uri: String, mime: String) {
+        addDocument(profileId, DOC_TAZKIRA, "تذکره", uri, mime) {
+            importMessage.value = "مدرک تذکره به پروفایل متصل شد."
+        }
+    }
+
     fun deleteDocument(id: String) {
         viewModelScope.launch { repo.deleteDocument(id) }
     }
 
     fun observeDocuments(profileId: String) = repo.observeDocuments(profileId)
+
+    fun templateCsv(): String = ExcelCsvSupport.templateCsv()
 
     companion object {
         fun factory(context: Context) = viewModelFactory {
