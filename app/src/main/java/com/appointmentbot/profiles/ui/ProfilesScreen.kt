@@ -62,6 +62,7 @@ fun ProfilesRoute(modifier: Modifier = Modifier) {
     var pane by remember { mutableStateOf(ProfilesPane.LIST) }
     var editing by remember { mutableStateOf<ProfileDraft?>(null) }
     var deleting by remember { mutableStateOf<Profile?>(null) }
+    var attachForId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) { vm.ensureDefaultMapping() }
 
@@ -84,6 +85,32 @@ fun ProfilesRoute(modifier: Modifier = Modifier) {
                 pane = ProfilesPane.IMPORT_JSON
             }
         } catch (_: Exception) { }
+    }
+
+    val csvPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val text = BufferedReader(InputStreamReader(stream)).readText()
+                val name = uri.lastPathSegment ?: "import.csv"
+                vm.loadImportCsv(text, name)
+                pane = ProfilesPane.IMPORT_JSON
+            }
+        } catch (_: Exception) { }
+    }
+
+    val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val pid = attachForId
+        attachForId = null
+        if (uri == null || pid == null) return@rememberLauncherForActivityResult
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        } catch (_: Exception) { }
+        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+        vm.attachTazkira(pid, uri.toString(), mime)
     }
 
     deleting?.let { p ->
@@ -123,6 +150,7 @@ fun ProfilesRoute(modifier: Modifier = Modifier) {
         pane == ProfilesPane.EXPORT -> {
             ExportPane(
                 json = state.exportJson,
+                csv = state.exportCsv,
                 busy = state.busy,
                 modifier = modifier,
                 onClose = {
@@ -147,17 +175,16 @@ fun ProfilesRoute(modifier: Modifier = Modifier) {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
+                        onClick = { csvPicker.launch(arrayOf("text/csv", "text/*", "application/vnd.ms-excel")) },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("ورود CSV/Excel") }
+                    OutlinedButton(
                         onClick = {
                             vm.exportAll()
                             pane = ProfilesPane.EXPORT
                         },
                         modifier = Modifier.weight(1f),
-                    ) { Text("خروجی JSON v2") }
-                    OutlinedButton(
-                        onClick = { },
-                        modifier = Modifier.weight(1f),
-                        enabled = false,
-                    ) { Text("Excel (به‌زودی)") }
+                    ) { Text("خروجی JSON+CSV") }
                 }
                 state.importMessage?.let {
                     Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
@@ -191,6 +218,10 @@ fun ProfilesRoute(modifier: Modifier = Modifier) {
                                 onActivate = { vm.setActive(p.id) },
                                 onEdit = { editing = p.toDraft() },
                                 onDelete = { deleting = p },
+                                onAttachDoc = {
+                                    attachForId = p.id
+                                    docPicker.launch(arrayOf("image/*", "application/pdf"))
+                                },
                             )
                         }
                     }
@@ -207,6 +238,7 @@ private fun ProfileCard(
     onActivate: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onAttachDoc: () -> Unit,
 ) {
     Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -240,6 +272,9 @@ private fun ProfileCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onActivate, enabled = !active) { Text("فعال‌سازی") }
                 OutlinedButton(onClick = onEdit) { Text("ویرایش") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onAttachDoc) { Text("پیوست تذکره") }
                 TextButton(onClick = onDelete) { Text("حذف") }
             }
         }
@@ -305,8 +340,12 @@ private fun ProfileEditor(
 
     @Composable
     fun section(title: String) {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(top = 8.dp))
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(top = 8.dp),
+        )
     }
 
     Column(
@@ -419,7 +458,7 @@ private fun ProfileEditor(
         ) { Text("افزودن فیلد سفارشی") }
 
         Text(
-            "مدارک (مثل تذکره / document_tazkira) از لیست پروفایل پس از ذخیره قابل افزودن است و به همین profileId متصل می‌شود.",
+            "پس از ذخیره، از کارت پروفایل «پیوست تذکره» را بزنید تا فایل به همین profileId وصل شود.",
             style = MaterialTheme.typography.bodySmall,
         )
 
@@ -447,7 +486,7 @@ private fun ImportJsonPane(
         modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("پیش‌نمایش ورود JSON", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("پیش‌نمایش ورود", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         state.importMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
         if (preview == null) {
             Text("فایلی بارگذاری نشده یا نامعتبر است.")
@@ -490,6 +529,7 @@ private fun ImportJsonPane(
 @Composable
 private fun ExportPane(
     json: String?,
+    csv: String?,
     busy: Boolean,
     modifier: Modifier,
     onClose: () -> Unit,
@@ -498,16 +538,17 @@ private fun ExportPane(
         modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("خروجی JSON v2", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        if (busy) Text("در حال آماده‌سازی…")
-        else if (json == null) Text("خروجی آماده نیست.")
-        else {
-            Text(
-                "اطلاعات حساس در خروجی هست — مراقب اشتراک‌گذاری باشید.",
-                style = MaterialTheme.typography.bodySmall,
-            )
+        Text("خروجی پروفایل‌ها", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        if (busy) {
+            Text("در حال آماده‌سازی…")
+        } else {
+            Text("JSON v2:", fontWeight = FontWeight.SemiBold)
             Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                Text(json, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                Text(json ?: "—", modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+            }
+            Text("CSV (قابل باز شدن در Excel):", fontWeight = FontWeight.SemiBold)
+            Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(csv ?: "—", modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
             }
         }
         OutlinedButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("بازگشت") }
