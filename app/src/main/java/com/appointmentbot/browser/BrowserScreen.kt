@@ -4,20 +4,25 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.ViewGroup
+import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.net.http.SslError
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -37,16 +43,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.appointmentbot.profiles.DOC_TAZKIRA
-import com.appointmentbot.profiles.SITE_ID_IVSF_GSIA
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
 fun BrowserRoute(modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -55,7 +61,7 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
 
     LaunchedEffect(Unit) { vm.bootstrap() }
 
-    var webView by remember { mutableStateOf<WebView?>(null) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var filePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
 
     val fileChooser = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -64,103 +70,125 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
         if (uri != null) cb?.onReceiveValue(arrayOf(uri)) else cb?.onReceiveValue(null)
     }
 
-    Column(modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("مرورگر و تکمیل فرم", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+    // Auto-load when ViewModel requests a URL (first open + دکمه بارگذاری)
+    LaunchedEffect(state.shouldLoadUrl) {
+        val target = state.shouldLoadUrl ?: return@LaunchedEffect
+        val wv = webViewRef
+        if (wv != null) {
+            wv.loadUrl(target)
+            vm.consumeLoadRequest()
+        }
+    }
 
-        // Active profile
-        Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("پروفایل فعال", fontWeight = FontWeight.SemiBold)
-                if (state.activeProfile == null) {
-                    Text("هیچ پروفایلی فعال نیست. از بخش پروفایل‌ها یکی را فعال کنید.", color = MaterialTheme.colorScheme.error)
-                } else {
-                    Text(state.activeProfile!!.displayName)
-                    Text(
-                        listOf(state.activeProfile!!.name, state.activeProfile!!.surname)
-                            .filter { it.isNotBlank() }.joinToString(" "),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+    Column(modifier.fillMaxSize()) {
+        // —— نوار ابزار فشرده ——
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text("فرم نوبت IVSF", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+            val profileLine = state.activeProfile?.let { p ->
+                val names = listOf(p.name, p.surname).filter { it.isNotBlank() }.joinToString(" ")
+                "فعال: ${p.displayName}" + if (names.isNotBlank()) " ($names)" else ""
+            } ?: "پروفایل فعال نیست — از تب پروفایل‌ها یکی را فعال کنید"
+
+            Text(
+                profileLine,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (state.activeProfile == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            )
+
+            OutlinedTextField(
+                value = state.url,
+                onValueChange = vm::setUrl,
+                label = { Text("آدرس") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                textStyle = MaterialTheme.typography.bodySmall,
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { vm.requestLoad() },
+                    modifier = Modifier.weight(1f),
+                ) { Text("بارگذاری") }
+                OutlinedButton(
+                    onClick = { vm.togglePreview() },
+                    modifier = Modifier.weight(1f),
+                    enabled = state.activeProfile != null,
+                ) { Text(if (state.showPreview) "بستن پیش‌نمایش" else "پیش‌نمایش") }
             }
-        }
 
-        OutlinedTextField(
-            value = state.url,
-            onValueChange = vm::setUrl,
-            label = { Text("آدرس سایت") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = {
+                        val plan = state.fillPlan ?: return@Button
+                        val js = FormFillPlanner.buildFillJavaScript(plan)
+                        webViewRef?.evaluateJavascript(js) { result -> vm.onFillResult(result) }
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = state.fillPlan != null && (state.fillPlan?.okCount ?: 0) > 0,
+                ) { Text("اعمال روی فرم") }
+                OutlinedButton(
+                    onClick = {
+                        webViewRef?.reload()
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text("بازنشانی") }
+            }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(
-                onClick = {
-                    webView?.loadUrl(state.url.trim())
-                    vm.onNavigating()
-                },
-                modifier = Modifier.weight(1f),
-                enabled = state.url.isNotBlank(),
-            ) { Text("بارگذاری") }
-            OutlinedButton(
-                onClick = { vm.buildPreview() },
-                modifier = Modifier.weight(1f),
-                enabled = state.activeProfile != null,
-            ) { Text("پیش‌نمایش پر کردن") }
-        }
+            state.message?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+            state.pageError?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(
-                onClick = {
-                    val plan = state.fillPlan ?: return@Button
-                    val js = FormFillPlanner.buildFillJavaScript(plan)
-                    webView?.evaluateJavascript(js) { result ->
-                        vm.onFillResult(result)
-                    }
-                },
-                modifier = Modifier.weight(1f),
-                enabled = state.fillPlan != null && (state.fillPlan?.okCount ?: 0) > 0,
-            ) { Text("اعمال روی فرم") }
-            OutlinedButton(
-                onClick = { webView?.reload() },
-                modifier = Modifier.weight(1f),
-            ) { Text("بازنشانی صفحه") }
-        }
-
-        state.message?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-        }
-
-        // Preview panel
-        state.fillPlan?.let { plan ->
-            Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(180.dp)) {
-                Column(Modifier.padding(10.dp)) {
-                    Text(
-                        "پیش‌نمایش: ${plan.profileLabel} · موفق ${plan.okCount} · مشکل ${plan.problemCount}",
-                        fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(plan.rows) { row ->
-                            Text(
-                                "${row.profileField} → ${row.htmlName.ifBlank { row.htmlId }} = ${row.displayValue} [${row.status.name}]",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = when (row.status) {
-                                    FillStatus.OK, FillStatus.FILE -> MaterialTheme.colorScheme.primary
-                                    FillStatus.NEEDS_REVIEW -> MaterialTheme.colorScheme.tertiary
-                                    else -> MaterialTheme.colorScheme.error
-                                },
-                            )
+            if (state.showPreview && state.fillPlan != null) {
+                val plan = state.fillPlan!!
+                Card(
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 140.dp),
+                ) {
+                    Column(Modifier.padding(8.dp)) {
+                        Text(
+                            "پیش‌نمایش · موفق ${plan.okCount} · مشکل ${plan.problemCount}",
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            items(plan.rows) { row ->
+                                Text(
+                                    "${row.profileField} → ${row.htmlName.ifBlank { row.htmlId }} = ${row.displayValue} [${row.status.name}]",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when (row.status) {
+                                        FillStatus.OK, FillStatus.FILE -> MaterialTheme.colorScheme.primary
+                                        FillStatus.NEEDS_REVIEW -> MaterialTheme.colorScheme.tertiary
+                                        else -> MaterialTheme.colorScheme.error
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
+
+            if (state.loading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
         }
 
-        if (state.loading) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-
-        Box(Modifier.fillMaxWidth().weight(1f)) {
+        // —— WebView تمام فضای باقی‌مانده ——
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .background(Color.White),
+        ) {
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
@@ -168,19 +196,75 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.allowFileAccess = true
-                        settings.allowContentAccess = true
+                        setBackgroundColor(android.graphics.Color.WHITE)
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            databaseEnabled = true
+                            allowFileAccess = true
+                            allowContentAccess = true
+                            loadsImagesAutomatically = true
+                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            useWideViewPort = true
+                            loadWithOverviewMode = true
+                            builtInZoomControls = true
+                            displayZoomControls = false
+                            setSupportZoom(true)
+                            cacheMode = WebSettings.LOAD_DEFAULT
+                            // User-Agent نزدیک مرورگر موبایل کروم
+                            userAgentString =
+                                "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 " +
+                                    "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+                        }
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 vm.setLoading(true)
+                                vm.onPageError(null)
                             }
+
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 vm.setLoading(false)
-                                if (url != null) vm.setUrl(url)
+                                if (!url.isNullOrBlank() && url != "about:blank") {
+                                    vm.setUrl(url)
+                                }
                             }
-                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?,
+                            ) {
+                                if (request?.isForMainFrame == true) {
+                                    vm.onPageError(
+                                        "خطا در بارگذاری: ${error?.description ?: "نامشخص"}. اتصال اینترنت را بررسی کنید.",
+                                    )
+                                }
+                            }
+
+                            @SuppressLint("WebViewClientOnReceivedSslError")
+                            override fun onReceivedSslError(
+                                view: WebView?,
+                                handler: SslErrorHandler?,
+                                error: SslError?,
+                            ) {
+                                // برخی گواهی‌های دولتی ممکن است در دستگاه مشکل داشته باشند؛
+                                // فقط برای همین دامنهٔ رسمی ادامه می‌دهیم.
+                                val host = error?.url?.let { runCatching { Uri.parse(it).host }.getOrNull() }
+                                if (host != null && host.endsWith("gsia.gov.af")) {
+                                    handler?.proceed()
+                                } else {
+                                    handler?.cancel()
+                                    vm.onPageError("خطای SSL")
+                                }
+                            }
+
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): Boolean {
+                                // همهٔ ناوبری داخل همین WebView بماند (تأیید، CAPTCHA بعد از submit)
+                                return false
+                            }
                         }
                         webChromeClient = object : WebChromeClient() {
                             override fun onShowFileChooser(
@@ -190,42 +274,69 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
                             ): Boolean {
                                 filePathCallback?.onReceiveValue(null)
                                 filePathCallback = filePathCallbackParam
-                                // Prefer profile-bound document if available
                                 val docUri = state.tazkiraUri
-                                if (docUri != null) {
+                                if (!docUri.isNullOrBlank()) {
                                     try {
                                         filePathCallback?.onReceiveValue(arrayOf(Uri.parse(docUri)))
                                         filePathCallback = null
                                         return true
                                     } catch (_: Exception) { }
                                 }
-                                val types = fileChooserParams?.acceptTypes?.filter { it.isNotBlank() }?.toTypedArray()
+                                val types = fileChooserParams?.acceptTypes
+                                    ?.filter { it.isNotBlank() }
+                                    ?.toTypedArray()
                                     ?: arrayOf("image/*", "application/pdf")
-                                fileChooser.launch(types)
+                                fileChooser.launch(if (types.isEmpty()) arrayOf("*/*") else types)
                                 return true
                             }
+
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                if (newProgress >= 100) vm.setLoading(false)
+                            }
                         }
-                        webView = this
+                        webViewRef = this
+                        // اولین بارگذاری
+                        loadUrl(DEFAULT_FORM_URL)
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
-                update = { /* keep instance */ },
+                update = { wv ->
+                    webViewRef = wv
+                    val pending = state.shouldLoadUrl
+                    if (pending != null) {
+                        wv.loadUrl(pending)
+                        vm.consumeLoadRequest()
+                    }
+                },
             )
+
+            if (state.pageError != null && !state.loading) {
+                Column(
+                    Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(state.pageError!!, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { vm.requestLoad(DEFAULT_FORM_URL) }) {
+                        Text("تلاش مجدد")
+                    }
+                }
+            }
         }
 
         Text(
-            "تکمیل فیلدها از پروفایل فعال و نگاشت $SITE_ID_IVSF_GSIA انجام می‌شود. CAPTCHA از طریق CapMonster حل می‌شود. ارسال نهایی روی دکمهٔ خود سایت است.",
-            style = MaterialTheme.typography.bodySmall,
+            "CAPTCHA بعد از Submit در همین صفحه ظاهر می‌شود و با CapMonster حل می‌شود. تأیید هم روی همین سایت است.",
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            webView?.apply {
+            webViewRef?.apply {
                 stopLoading()
                 destroy()
             }
-            webView = null
+            webViewRef = null
         }
     }
 }

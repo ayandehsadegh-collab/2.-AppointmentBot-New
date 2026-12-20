@@ -17,34 +17,47 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+/** آدرس رسمی فرم نوبت IVSF/GSIA */
+const val DEFAULT_FORM_URL = "https://ivsf.gsia.gov.af/appointment_form"
+
 data class BrowserUiState(
-    val url: String = "",
+    val url: String = DEFAULT_FORM_URL,
     val activeProfile: Profile? = null,
     val fillPlan: FillPlan? = null,
     val loading: Boolean = false,
     val message: String? = null,
+    val pageError: String? = null,
     val tazkiraUri: String? = null,
+    val showPreview: Boolean = false,
+    val shouldLoadUrl: String? = null,
 )
 
 class BrowserViewModel(private val repo: ProfileRepository) : ViewModel() {
-    private val url = MutableStateFlow("")
+    private val url = MutableStateFlow(DEFAULT_FORM_URL)
     private val activeProfile = MutableStateFlow<Profile?>(null)
     private val fillPlan = MutableStateFlow<FillPlan?>(null)
     private val loading = MutableStateFlow(false)
     private val message = MutableStateFlow<String?>(null)
+    private val pageError = MutableStateFlow<String?>(null)
     private val tazkiraUri = MutableStateFlow<String?>(null)
+    private val showPreview = MutableStateFlow(false)
+    private val shouldLoadUrl = MutableStateFlow<String?>(DEFAULT_FORM_URL)
 
     private val core = combine(url, activeProfile, fillPlan) { u, p, f -> Triple(u, p, f) }
-    private val flags = combine(loading, message, tazkiraUri) { l, m, t -> Triple(l, m, t) }
+    private val flags = combine(loading, message, pageError) { l, m, e -> Triple(l, m, e) }
+    private val extra = combine(tazkiraUri, showPreview, shouldLoadUrl) { t, s, load -> Triple(t, s, load) }
 
-    val uiState: StateFlow<BrowserUiState> = combine(core, flags) { c, f ->
+    val uiState: StateFlow<BrowserUiState> = combine(core, flags, extra) { c, f, e ->
         BrowserUiState(
             url = c.first,
             activeProfile = c.second,
             fillPlan = c.third,
             loading = f.first,
             message = f.second,
-            tazkiraUri = f.third,
+            pageError = f.third,
+            tazkiraUri = e.first,
+            showPreview = e.second,
+            shouldLoadUrl = e.third,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BrowserUiState())
 
@@ -52,12 +65,32 @@ class BrowserViewModel(private val repo: ProfileRepository) : ViewModel() {
         viewModelScope.launch {
             repo.ensureDefaultSiteMapping()
             refreshActive()
+            // ensure default form URL is queued for first load
+            if (url.value.isBlank()) url.value = DEFAULT_FORM_URL
+            if (shouldLoadUrl.value == null) shouldLoadUrl.value = url.value.ifBlank { DEFAULT_FORM_URL }
         }
     }
 
     fun setUrl(u: String) { url.value = u }
+
+    fun requestLoad(target: String? = null) {
+        val u = (target ?: url.value).trim().ifBlank { DEFAULT_FORM_URL }
+        url.value = u
+        pageError.value = null
+        message.value = null
+        shouldLoadUrl.value = u
+    }
+
+    fun consumeLoadRequest() {
+        shouldLoadUrl.value = null
+    }
+
     fun setLoading(v: Boolean) { loading.value = v }
-    fun onNavigating() { message.value = null }
+
+    fun onPageError(err: String?) {
+        pageError.value = err
+        loading.value = false
+    }
 
     fun refreshActive() {
         viewModelScope.launch {
@@ -73,13 +106,18 @@ class BrowserViewModel(private val repo: ProfileRepository) : ViewModel() {
         }
     }
 
+    fun togglePreview() {
+        if (!showPreview.value) buildPreview() else showPreview.value = false
+    }
+
     fun buildPreview() {
         viewModelScope.launch {
             refreshActive()
             val p = activeProfile.value
             if (p == null) {
-                message.value = "پروفایل فعال انتخاب نشده است."
+                message.value = "پروفایل فعال انتخاب نشده. از بخش پروفایل‌ها یکی را فعال کنید."
                 fillPlan.value = null
+                showPreview.value = false
                 return@launch
             }
             val site = repo.getSite(SITE_ID_IVSF_GSIA)
@@ -96,16 +134,17 @@ class BrowserViewModel(private val repo: ProfileRepository) : ViewModel() {
                 fieldValues = values,
                 hasTazkiraDocument = hasDoc,
             )
-            message.value = "پیش‌نمایش آماده است. پس از بررسی، «اعمال روی فرم» را بزنید."
+            showPreview.value = true
+            message.value = "پیش‌نمایش آماده. «اعمال روی فرم» را بزنید؛ CAPTCHA بعد از Submit با CapMonster حل می‌شود."
         }
     }
 
     fun onFillResult(raw: String?) {
         val cleaned = raw?.trim()?.removeSurrounding("\"")?.replace("\\\"", "\"")
         message.value = if (cleaned.isNullOrBlank() || cleaned == "null") {
-            "اعمال انجام شد."
+            "فیلدها اعمال شد. Submit را در صفحه بزنید؛ CAPTCHA بعد از ارسال ظاهر می‌شود."
         } else {
-            "نتیجه پر کردن فرم: $cleaned"
+            "نتیجه پر کردن: $cleaned"
         }
     }
 
