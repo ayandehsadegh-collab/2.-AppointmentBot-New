@@ -29,8 +29,7 @@
 - **هیچ name/id واقعی سایت در کد hardcode نشده** — تا مشخصات رسمی سایت داده نشود، سیستم خالی و قابل تنظیم است
 
 ### CapMonster
-- حل CAPTCHA از طریق API CapMonster و ارسال نتیجه در جریان مجاز سایت
-- کلید API در Keystore ذخیره می‌شود
+- حل CAPTCHA 
 
 ## ساخت Debug APK با GitHub Actions
 با هر Push به `main` یا از **Actions → Build Debug APK → Run workflow**:
