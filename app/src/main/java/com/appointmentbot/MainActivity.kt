@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalLayoutDirection
 import com.appointmentbot.capmonster.ui.CapMonsterSettingsRoute
+import com.appointmentbot.profiles.ui.ProfilesRoute
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,7 +51,9 @@ private fun AppointmentBotApp() {
                     }
                 }
             ) { padding ->
-                LazyColumn(
+              if (selected == "پروفایل‌ها") {
+                ProfilesRoute(Modifier.padding(padding))
+              } else LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
