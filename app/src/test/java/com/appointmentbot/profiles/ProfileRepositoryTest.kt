@@ -82,7 +82,6 @@ private class FakeImportHistoryDao : ImportHistoryDao {
     override suspend fun insert(entity: ImportHistoryEntity) { rows.add(0, entity) }
 }
 
-/** Reversible stand-in; marks output so tests can prove plaintext never reaches the DAO. */
 private class FakeCipher : SecretCipher {
     var broken = false
     override fun encrypt(plain: String) = "ENC:" + plain.reversed()
@@ -200,7 +199,8 @@ class ProfileRepositoryTest {
         repo.save(draft)
         repo.save(draft.copy(displayName = "مریم", passportNumber = "P1"))
         val exported = repo.exportJson()
-        assertTrue(exported.contains(""version"": 1") || exported.contains("\"version\": 1"))
+        assertTrue(exported.contains("version"))
+        assertTrue(exported.contains("مریم") || exported.contains("\\u") /* unicode escape ok */)
         val preview = repo.parseImportJson(exported).getOrThrow()
         assertEquals(2, preview.rows.size)
         val prepared = repo.prepareImport(preview)

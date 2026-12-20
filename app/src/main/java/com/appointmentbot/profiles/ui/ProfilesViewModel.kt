@@ -8,7 +8,6 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.appointmentbot.profiles.DuplicatePolicy
 import com.appointmentbot.profiles.ImportPreview
 import com.appointmentbot.profiles.Profile
-import com.appointmentbot.profiles.ProfileDocument
 import com.appointmentbot.profiles.ProfileDraft
 import com.appointmentbot.profiles.ProfileRepository
 import com.appointmentbot.profiles.ProfilesGraph
@@ -46,23 +45,13 @@ class ProfilesViewModel(private val repo: ProfileRepository) : ViewModel() {
     private val profiles = combine(query, category) { q, c -> q to c }
         .flatMapLatest { (q, c) -> repo.observeProfiles(q, c) }
 
+    private val listState = combine(profiles, repo.categories, repo.activeId, query, category) { p, cats, active, q, c ->
+        ProfilesUiState(profiles = p, categories = cats, activeId = active, query = q, category = c)
+    }
+
     val uiState: StateFlow<ProfilesUiState> =
-        combine(
-            profiles, repo.categories, repo.activeId, query, category,
-            exportJson, importPreview, importMessage, busy,
-        ) { values ->
-            @Suppress("UNCHECKED_CAST")
-            ProfilesUiState(
-                profiles = values[0] as List<Profile>,
-                categories = values[1] as List<String>,
-                activeId = values[2] as String?,
-                query = values[3] as String,
-                category = values[4] as String,
-                exportJson = values[5] as String?,
-                importPreview = values[6] as ImportPreview?,
-                importMessage = values[7] as String?,
-                busy = values[8] as Boolean,
-            )
+        combine(listState, exportJson, importPreview, importMessage, busy) { base, exp, prev, msg, b ->
+            base.copy(exportJson = exp, importPreview = prev, importMessage = msg, busy = b)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ProfilesUiState())
 
     fun setQuery(q: String) { query.value = q }
