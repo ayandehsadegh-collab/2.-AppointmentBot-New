@@ -186,6 +186,20 @@ fun ProfilesRoute(modifier: Modifier = Modifier) {
                         modifier = Modifier.weight(1f),
                     ) { Text("خروجی JSON+CSV") }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { vm.activateAll() },
+                        modifier = Modifier.weight(1f),
+                        enabled = state.profiles.isNotEmpty(),
+                    ) { Text("فعال‌سازی همه (${state.profiles.size})") }
+                }
+                if (state.queueIds.isNotEmpty()) {
+                    Text(
+                        "صف فعال: ${state.queueIds.size} نفر — در تب مرورگر «پر کردن همه» را بزنید.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 state.importMessage?.let {
                     Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
                 }
@@ -214,7 +228,7 @@ fun ProfilesRoute(modifier: Modifier = Modifier) {
                         items(state.profiles, key = { it.id }) { p ->
                             ProfileCard(
                                 p = p,
-                                active = p.id == state.activeId,
+                                active = p.id == state.activeId || p.id in state.queueIds,
                                 onActivate = { vm.setActive(p.id) },
                                 onEdit = { editing = p.toDraft() },
                                 onDelete = { deleting = p },
@@ -340,29 +354,16 @@ private fun ProfileEditor(
 
     @Composable
     fun section(title: String) {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(top = 8.dp),
-        )
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
     }
 
     Column(
-        modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            if (initial.id == null) "پروفایل جدید" else "ویرایش پروفایل",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-        )
+        Text(if (initial.id == null) "پروفایل جدید" else "ویرایش پروفایل", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         field("نام نمایشی پروفایل", d.displayName) { d = d.copy(displayName = it) }
         field("دسته‌بندی", d.category) { d = d.copy(category = it) }
-
         section("۱. معلومات شخصی")
         field("نام (name)", d.name) { d = d.copy(name = it) }
         field("تخلص (surname)", d.surname) { d = d.copy(surname = it) }
@@ -374,36 +375,29 @@ private fun ProfileEditor(
         field("دین", d.religion) { d = d.copy(religion = it) }
         field("قوم (thumbprint)", d.thumbprint) { d = d.copy(thumbprint = it) }
         field("زبان مادری", d.motherTongue) { d = d.copy(motherTongue = it) }
-
         section("۲. معلومات تولد")
         field("تاریخ تولد (YYYY-MM-DD)", d.dateOfBirth) { d = d.copy(dateOfBirth = it) }
         field("کشور تولد", d.country) { d = d.copy(country = it) }
         field("ولایت", d.province) { d = d.copy(province = it) }
         field("شهر", d.city) { d = d.copy(city = it) }
-
         section("۳. محل سکونت")
         field("مدت اقامت خارج", d.durationOfResidenceAbroad) { d = d.copy(durationOfResidenceAbroad = it) }
         field("آخرین بازگشت (YYYY-MM-DD)", d.lastReturnDateToAfghanistan) { d = d.copy(lastReturnDateToAfghanistan = it) }
         field("محل سکونت فعلی", d.currentResidenced) { d = d.copy(currentResidenced = it) }
-
         section("۴. معلومات خانوادگی")
         dropdown("وضعیت تأهل", d.maritalStatus, ProfileOptions.maritalStatus) { d = d.copy(maritalStatus = it) }
         field("تعداد اعضای خانواده", d.numberOfChildren) { d = d.copy(numberOfChildren = it) }
         field("نام اعضای خانواده", d.chNames, singleLine = false) { d = d.copy(chNames = it) }
-
         section("۵. معلومات ارتباطی")
         field("تلفن", d.phoneNumber, KeyboardType.Phone) { d = d.copy(phoneNumber = it) }
         field("ایمیل", d.emailAddress, KeyboardType.Email) { d = d.copy(emailAddress = it) }
         field("آدرس پستی", d.postAddress, singleLine = false) { d = d.copy(postAddress = it) }
-
         section("۶. محل ثبت‌نام")
         var teamExpanded by remember { mutableStateOf(false) }
         val teamLabel = ProfileOptions.teams.firstOrNull { it.first == d.team }?.second ?: d.team
         ExposedDropdownMenuBox(expanded = teamExpanded, onExpandedChange = { teamExpanded = it }) {
             OutlinedTextField(
-                value = teamLabel,
-                onValueChange = {},
-                readOnly = true,
+                value = teamLabel, onValueChange = {}, readOnly = true,
                 label = { Text("محل ثبت‌نام") },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(teamExpanded) },
                 modifier = Modifier.fillMaxWidth().menuAnchor(),
@@ -429,7 +423,6 @@ private fun ProfileEditor(
             "team3" -> field("نوع سند مشهد (team3_detail)", d.team3Detail) { d = d.copy(team3Detail = it) }
         }
         field("شماره سند خارجی", d.foreignDocumentNumber) { d = d.copy(foreignDocumentNumber = it) }
-
         section("۷. فیلدهای سفارشی")
         d.customFields.forEach { (k, v) ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -438,14 +431,8 @@ private fun ProfileEditor(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedTextField(
-                value = customKey, onValueChange = { customKey = it },
-                label = { Text("کلید") }, modifier = Modifier.weight(1f), singleLine = true,
-            )
-            OutlinedTextField(
-                value = customVal, onValueChange = { customVal = it },
-                label = { Text("مقدار") }, modifier = Modifier.weight(1f), singleLine = true,
-            )
+            OutlinedTextField(value = customKey, onValueChange = { customKey = it }, label = { Text("کلید") }, modifier = Modifier.weight(1f), singleLine = true)
+            OutlinedTextField(value = customVal, onValueChange = { customVal = it }, label = { Text("مقدار") }, modifier = Modifier.weight(1f), singleLine = true)
         }
         OutlinedButton(
             onClick = {
@@ -456,17 +443,8 @@ private fun ProfileEditor(
             },
             modifier = Modifier.fillMaxWidth(),
         ) { Text("افزودن فیلد سفارشی") }
-
-        Text(
-            "پس از ذخیره، از کارت پروفایل «پیوست تذکره» را بزنید تا فایل به همین profileId وصل شود.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-
+        Text("پس از ذخیره، از کارت پروفایل «پیوست تذکره» را بزنید.", style = MaterialTheme.typography.bodySmall)
         errors.forEach { Text(it, color = MaterialTheme.colorScheme.error) }
-        Text(
-            "اطلاعات شخصی با Android Keystore رمزنگاری می‌شود.",
-            style = MaterialTheme.typography.bodySmall,
-        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { onSave(d) { errors = it } }) { Text("ذخیره") }
             OutlinedButton(onClick = onCancel) { Text("انصراف") }
@@ -482,10 +460,7 @@ private fun ImportJsonPane(
     onClose: () -> Unit,
 ) {
     val preview = state.importPreview
-    Column(
-        modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("پیش‌نمایش ورود", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         state.importMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
         if (preview == null) {
@@ -494,17 +469,13 @@ private fun ImportJsonPane(
             return
         }
         Text("نسخه: ${preview.version} · سایت: ${preview.siteId} · ردیف: ${preview.rows.size}")
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(preview.rows, key = { it.index }) { row ->
                 Card(shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
                         Text("#${row.index + 1} ${row.draft.displayName}", fontWeight = FontWeight.SemiBold)
                         Text(
-                            "وضعیت: ${row.status.name}" +
-                                if (row.message.isNotBlank()) " — ${row.message}" else "",
+                            "وضعیت: ${row.status.name}" + if (row.message.isNotBlank()) " — ${row.message}" else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = when (row.status) {
                                 ImportRowStatus.OK -> MaterialTheme.colorScheme.primary
@@ -516,7 +487,6 @@ private fun ImportJsonPane(
                 }
             }
         }
-        Text("در صورت تکراری بودن:")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { onApply(DuplicatePolicy.SKIP) }, enabled = !state.busy) { Text("رد کردن") }
             OutlinedButton(onClick = { onApply(DuplicatePolicy.REPLACE) }, enabled = !state.busy) { Text("جایگزینی") }
@@ -539,14 +509,12 @@ private fun ExportPane(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text("خروجی پروفایل‌ها", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        if (busy) {
-            Text("در حال آماده‌سازی…")
-        } else {
+        if (busy) Text("در حال آماده‌سازی…") else {
             Text("JSON v2:", fontWeight = FontWeight.SemiBold)
             Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                 Text(json ?: "—", modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
             }
-            Text("CSV (قابل باز شدن در Excel):", fontWeight = FontWeight.SemiBold)
+            Text("CSV:", fontWeight = FontWeight.SemiBold)
             Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                 Text(csv ?: "—", modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
             }
