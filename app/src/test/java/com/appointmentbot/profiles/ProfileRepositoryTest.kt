@@ -85,8 +85,16 @@ private class FakeCipher : SecretCipher {
 
 private class FakeActive : ActiveProfileStore {
     private val s = MutableStateFlow<String?>(null)
+    private val q = MutableStateFlow<List<String>>(emptyList())
     override val activeId = s
+    override val queueIds = q
     override fun set(id: String?) { s.value = id }
+    override fun setQueue(ids: List<String>) {
+        val unique = ids.filter { it.isNotBlank() }.distinct()
+        q.value = unique
+        if (unique.isNotEmpty()) s.value = unique.first()
+    }
+    override fun clearQueue() { q.value = emptyList() }
 }
 
 class ProfileRepositoryTest {
@@ -234,5 +242,13 @@ class ProfileRepositoryTest {
         assertFalse(p.readable)
         assertEquals("علی رضایی", p.displayName)
         assertEquals("", p.name)
+    }
+
+    @Test fun activateAllPutsEveryoneInQueue() = runBlocking {
+        val a = (repo.save(draft) as SaveResult.Saved).id
+        val b = (repo.save(draft.copy(displayName = "مریم", name = "مریم", phoneNumber = "+98 911 111 1111")) as SaveResult.Saved).id
+        repo.activateAll()
+        assertEquals(listOf(a, b), active.queueIds.value)
+        assertEquals(a, active.activeId.value)
     }
 }
