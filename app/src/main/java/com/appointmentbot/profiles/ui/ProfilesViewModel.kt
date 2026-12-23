@@ -29,6 +29,7 @@ data class ProfilesUiState(
     val profiles: List<Profile> = emptyList(),
     val categories: List<String> = emptyList(),
     val activeId: String? = null,
+    val queueIds: List<String> = emptyList(),
     val query: String = "",
     val category: String = "",
     val exportJson: String? = null,
@@ -51,14 +52,38 @@ class ProfilesViewModel(private val repo: ProfileRepository) : ViewModel() {
     private val profiles = combine(query, category) { q, c -> q to c }
         .flatMapLatest { (q, c) -> repo.observeProfiles(q, c) }
 
-    private val listState = combine(profiles, repo.categories, repo.activeId, query, category) { p, cats, active, q, c ->
-        ProfilesUiState(profiles = p, categories = cats, activeId = active, query = q, category = c)
+    private val listState = combine(
+        profiles, repo.categories, repo.activeId, repo.queueIds, query, category,
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        ProfilesUiState(
+            profiles = values[0] as List<Profile>,
+            categories = values[1] as List<String>,
+            activeId = values[2] as String?,
+            queueIds = values[3] as List<String>,
+            query = values[4] as String,
+            category = values[5] as String,
+        )
+    }
+
+    // safer nested combine for 6 flows
+    private val listCore = combine(profiles, repo.categories, repo.activeId) { p, c, a -> Triple(p, c, a) }
+    private val listMeta = combine(repo.queueIds, query, category) { q, qq, cat -> Triple(q, qq, cat) }
+    private val listMerged = combine(listCore, listMeta) { core, meta ->
+        ProfilesUiState(
+            profiles = core.first,
+            categories = core.second,
+            activeId = core.third,
+            queueIds = meta.first,
+            query = meta.second,
+            category = meta.third,
+        )
     }
 
     private val exportState = combine(exportJson, exportCsv) { j, c -> j to c }
 
     val uiState: StateFlow<ProfilesUiState> =
-        combine(listState, exportState, importPreview, importMessage, busy) { base, exp, prev, msg, b ->
+        combine(listMerged, exportState, importPreview, importMessage, busy) { base, exp, prev, msg, b ->
             base.copy(
                 exportJson = exp.first,
                 exportCsv = exp.second,
@@ -78,6 +103,13 @@ class ProfilesViewModel(private val repo: ProfileRepository) : ViewModel() {
     fun delete(id: String) { viewModelScope.launch { repo.delete(id) } }
     fun clearExport() { exportJson.value = null; exportCsv.value = null }
     fun clearImport() { importPreview.value = null; importMessage.value = null }
+
+    fun activateAll() {
+        viewModelScope.launch {
+            repo.activateAll()
+            importMessage.value = "همه پروفایل‌ها در صف فعال شدند."
+        }
+    }
 
     fun save(draft: ProfileDraft, onDone: (List<String>) -> Unit) {
         viewModelScope.launch {
