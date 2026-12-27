@@ -93,11 +93,23 @@ object FormPageScripts {
     })();
     """.trimIndent()
 
-    /** Full page HTML for archival (may be large). */
+    /**
+     * Live DOM after JS mutations (not the original network HTML alone).
+     * Returns outerHTML of documentElement.
+     */
     val CAPTURE_HTML = """
     (function(){
-      try { return document.documentElement.outerHTML; }
-      catch(e) { return ''; }
+      try {
+        if (!document || !document.documentElement) return '';
+        // Prefer full serialized DOM including open tags / current form values
+        var html = document.documentElement.outerHTML;
+        if (!html || html.length < 20) {
+          html = document.documentElement.innerHTML || '';
+        }
+        return html;
+      } catch (e) {
+        return '';
+      }
     })();
     """.trimIndent()
 }
