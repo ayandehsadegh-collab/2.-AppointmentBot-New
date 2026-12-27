@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.appointmentbot.automation.ApplicantRuntime
 import com.appointmentbot.automation.ApplicantStatus
 import com.appointmentbot.automation.BackgroundFormEngine
 import com.appointmentbot.capmonster.CapMonsterGraph
@@ -284,12 +285,7 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
         val to = (if (s.rangeTo <= 0) s.total else s.rangeTo).coerceAtMost(s.total)
         _state.update { it.copy(running = true, summary = "اجرا از $from تا $to") }
 
-        val engine = BackgroundFormEngine(
-            getApplication(),
-            profiles,
-            capMonster,
-            output,
-        )
+        val engine = BackgroundFormEngine(getApplication(), profiles, capMonster, output)
 
         var ok = 0
         var fail = 0
@@ -313,9 +309,8 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
 
             updateRow(row.index, "در حال پردازش", "ارسال به سایت…", StatusColor.BLUE)
             val a = row.applicant
-            val draft = a.toDraft()
             try {
-                profiles.save(draft)
+                profiles.save(a.toDraft())
                 val profile = profiles.get(a.id) ?: a.toProfile()
                 val result = engine.runSubmit(
                     profile = profile,
@@ -329,17 +324,18 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
                             ApplicantStatus.SUBMITTING, ApplicantStatus.FILLING_FORM, ApplicantStatus.WAITING_SITE -> StatusColor.BLUE
                             else -> StatusColor.YELLOW
                         }
-                        updateRow(row.index, rt.status.name, rt.message, col)
+                        updateRow(row.index, rt.status.labelFa, runtimeDetail(rt), col)
                     },
                     stopped = { stopFlag },
                 )
                 val rt = result.runtime
                 val ticket = rt.ticketNumber
+                val detail = runtimeDetail(rt)
                 when {
                     rt.status == ApplicantStatus.TICKET_RECEIVED || rt.status == ApplicantStatus.BOOKED -> {
                         ok++
-                        anti.put(AntiDuplicateStore.Record(a.id, "SUCCESS", result.httpCode, ticket, rt.message))
-                        updateRow(row.index, "موفق", ticket ?: rt.message, StatusColor.GREEN)
+                        anti.put(AntiDuplicateStore.Record(a.id, "SUCCESS", result.httpCode, ticket, detail))
+                        updateRow(row.index, "موفق", ticket ?: detail, StatusColor.GREEN)
                         writeHtmlReport(row, "SUCCESS", result.responseBody, result.httpCode, ticket)
                     }
                     result.httpCode != null && result.httpCode in 200..299 && ticket.isNullOrBlank() -> {
@@ -347,7 +343,7 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
                         anti.put(
                             AntiDuplicateStore.Record(
                                 a.id, "UNKNOWN", result.httpCode, null,
-                                "HTTP ${result.httpCode} بدون شماره تیکت | ${rt.message}",
+                                "HTTP ${result.httpCode} بدون شماره تیکت | $detail",
                             ),
                         )
                         updateRow(
@@ -360,8 +356,8 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     else -> {
                         fail++
-                        anti.put(AntiDuplicateStore.Record(a.id, "FAILED", result.httpCode, null, rt.message))
-                        updateRow(row.index, "ناموفق", rt.message, StatusColor.RED)
+                        anti.put(AntiDuplicateStore.Record(a.id, "FAILED", result.httpCode, null, detail))
+                        updateRow(row.index, "ناموفق", detail, StatusColor.RED)
                         writeHtmlReport(row, "FAILED", result.responseBody, result.httpCode, null)
                     }
                 }
@@ -380,6 +376,9 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(running = false, summary = "پایان: موفق $ok، ناموفق $fail، ردشده/تکراری $skip")
         }
     }
+
+    private fun runtimeDetail(rt: ApplicantRuntime): String =
+        rt.events.lastOrNull()?.detail?.ifBlank { null } ?: rt.status.labelFa
 
     private suspend fun writeHtmlReport(
         row: ApplicantUiRow,
@@ -406,14 +405,12 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (!body.isNullOrBlank()) {
                 append("<hr><h2>پاسخ سایت</h2><pre>")
-                append(body.take(200_000).replace("<", "&lt;"))
+                append(body.take(200_000).replace("<", "<"))
                 append("</pre>")
             }
             append("</body></html>")
         }
-        runCatching {
-            output.savePageSnapshot(a.id, a.displayName, "result_$status.html", html)
-        }
+        runCatching { output.savePageSnapshot(a.id, a.displayName, "result_$status.html", html) }
     }
 
     private fun updateRow(index: Int, status: String, detail: String, color: StatusColor) {
