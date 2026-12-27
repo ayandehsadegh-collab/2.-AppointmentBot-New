@@ -16,7 +16,11 @@ import com.appointmentbot.profiles.Profile
 import com.appointmentbot.profiles.ProfileRepository
 import com.appointmentbot.profiles.ProfilesGraph
 import com.appointmentbot.profiles.SITE_ID_IVSF_GSIA
+import com.appointmentbot.schedule.ActionLiveEvent
 import com.appointmentbot.schedule.ActionLogEntry
+import com.appointmentbot.schedule.ActionRunContext
+import com.appointmentbot.schedule.ActionStages
+import com.appointmentbot.schedule.ApplicantOutcome
 import com.appointmentbot.schedule.SubmitExecutor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -326,10 +330,10 @@ class BrowserViewModel(
                 setCaptcha(CaptchaFlowStatus.WAITING_CAPTCHA, "منتظر بارگذاری CAPTCHA…")
                 val detected = waitForCaptchaKey(35_000)
                 if (detected == null || detected.sitekey.isNullOrBlank()) {
-                    setCaptcha(CaptchaFlowStatus.CAPTCHA_INVALID, "کلید CAPTCHA پیدا نشد پس از Submit (صبر ۳۰ثانیه تمام شد)")
+                    setCaptcha(CaptchaFlowStatus.CAPTCHA_INVALID, "کلید CAPTCHA پیدا نشد پس از Submit")
                     return@launch
                 }
-                setCaptcha(CaptchaFlowStatus.DETECTED, "نوع=${detected.type} منبع=${detected.source} key=${detected.sitekey.take(12)}…")
+                setCaptcha(CaptchaFlowStatus.DETECTED, "نوع=${detected.type} منبع=${detected.source}")
                 val pageUrl = detected.url?.takeIf { it.startsWith("http") } ?: url.value.ifBlank { DEFAULT_FORM_URL }
                 setCaptcha(CaptchaFlowStatus.CONTACTING_SERVICE, "ارسال به CapMonster…")
                 val task = when (detected.type) {
@@ -342,13 +346,13 @@ class BrowserViewModel(
                     is SolveOutcome.Success -> {
                         val token = out.token
                         if (token.isNullOrBlank()) {
-                            setCaptcha(CaptchaFlowStatus.CAPTCHA_INVALID, "پاسخ بدون توکن (solution خالی)")
+                            setCaptcha(CaptchaFlowStatus.CAPTCHA_INVALID, "پاسخ بدون توکن")
                             return@launch
                         }
                         val injectRaw = runJs(CaptchaPageScripts.injectToken(detected.type ?: "recaptcha", token))
-                        setCaptcha(CaptchaFlowStatus.CAPTCHA_OK, "توکن تزریق شد len=${token.length} cost=${out.cost} inject=${unwrapJsString(injectRaw ?: "")}")
+                        setCaptcha(CaptchaFlowStatus.CAPTCHA_OK, "توکن تزریق شد len=${token.length} inject=${unwrapJsString(injectRaw ?: "")}")
                     }
-                    is SolveOutcome.Failure -> setCaptcha(CaptchaFlowStatus.NETWORK_ERROR, "CapMonster: ${out.message} (${out.error.name})")
+                    is SolveOutcome.Failure -> setCaptcha(CaptchaFlowStatus.NETWORK_ERROR, "CapMonster: ${out.message}")
                 }
             } catch (e: Exception) {
                 setCaptcha(CaptchaFlowStatus.NETWORK_ERROR, e.message ?: e.javaClass.simpleName)
@@ -381,9 +385,29 @@ class BrowserViewModel(
         flashMessage(if (detail != null) "${status.labelFa()}: $detail" else status.labelFa(), 3500)
     }
 
-    override suspend fun runScheduledSubmit(startedAtMs: Long): List<ActionLogEntry> {
+    override suspend fun runScheduledSubmit(startedAtMs: Long, ctx: ActionRunContext): List<ActionLogEntry> {
         val logs = mutableListOf<ActionLogEntry>()
+        fun emit(profileId: String, profileName: String, stage: String, detail: String = "", err: Boolean = false) {
+            ctx.eventSink(
+                ActionLiveEvent(
+                    atMs = System.currentTimeMillis(),
+                    profileId = profileId,
+                    profileName = profileName,
+                    stage = stage,
+                    detail = detail,
+                    isError = err,
+                ),
+            )
+        }
+        suspend fun logLine(pid: String, pname: String, stage: String, detail: String = "", err: Boolean = false) {
+            emit(pid, pname, stage, detail, err)
+            val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+            val line = "[$stamp] $stage" + if (detail.isNotBlank()) " — $detail" else ""
+            ctx.output?.appendLogLine(pid, pname, line)
+        }
+
         if (jsRunner == null) {
+            emit("-", "-", ActionStages.DONE_ERR, "jsRunner خالی — تب مرورگر را باز کنید", true)
             logs += ActionLogEntry(startedAtMs, "-", "-", "SUBMIT", false, "jsRunner خالی")
             return logs
         }
@@ -392,6 +416,7 @@ class BrowserViewModel(
         if (q.isEmpty()) {
             val all = repo.getAll().filter { it.readable }
             if (all.isEmpty()) {
+                emit("-", "-", ActionStages.DONE_ERR, "پروفایلی نیست", true)
                 logs += ActionLogEntry(System.currentTimeMillis(), "-", "-", "SUBMIT", false, "پروفایلی نیست")
                 return logs
             }
@@ -399,24 +424,53 @@ class BrowserViewModel(
             refreshQueueAndActive()
             q = queue.value
         }
+
         for (i in q.indices) {
             val p = q[i]
+            var htmlBefore: String? = null
+            var htmlAfter: String? = null
             try {
+                ctx.output?.writeHeaderLog(p.id, p.displayName, ctx.mode, ctx.scheduledLabel)
+                logLine(p.id, p.displayName, ActionStages.PREPARE, "نفر ${i + 1}/${q.size}")
                 switchToIndexBlocking(i, q)
                 delay(150)
+                logLine(p.id, p.displayName, ActionStages.FILL_FORM)
                 formSnapshots[p.id]?.let { runJs(FormPageScripts.restore(it)) } ?: run {
                     val plan = preparePlanFor(p)
                     if (plan.okCount > 0) runJs(FormFillPlanner.buildFillJavaScript(plan))
                 }
                 delay(100)
+                logLine(p.id, p.displayName, ActionStages.CHECK_FORM)
+                htmlBefore = unwrapJsString(runJs(FormPageScripts.CAPTURE_HTML) ?: "")
+                if (!htmlBefore.isNullOrBlank()) {
+                    logLine(p.id, p.displayName, ActionStages.GET_HTML, "قبل از Submit (${htmlBefore.length})")
+                    ctx.output?.saveHtml(p.id, p.displayName, htmlBefore, suffix = "_قبل_Submit")
+                }
+                logLine(p.id, p.displayName, ActionStages.CLICK_SUBMIT)
                 setCaptcha(CaptchaFlowStatus.SUBMITTING, p.displayName)
                 val click = parseClick(runJs(FormPageScripts.CLICK_SUBMIT))
                 val at = System.currentTimeMillis()
-                logs += ActionLogEntry(at, p.id, p.displayName, "SUBMIT", click.ok, if (click.ok) "OK" else (click.error ?: "fail"))
-                if (click.ok && capMonster.settings.value.enabled && capMonster.hasApiKey()) {
-                    delay(900)
+                if (!click.ok) {
+                    logLine(p.id, p.displayName, ActionStages.DONE_ERR, click.error ?: "submit fail", true)
+                    htmlAfter = unwrapJsString(runJs(FormPageScripts.CAPTURE_HTML) ?: "")
+                    val save = if (!htmlAfter.isNullOrBlank()) {
+                        ctx.output?.saveHtml(p.id, p.displayName, htmlAfter, suffix = "_پس_خطا", isErrorPage = true)
+                    } else {
+                        ctx.output?.saveErrorReportHtml(p.id, p.displayName, ActionStages.CLICK_SUBMIT, click.error ?: "fail")
+                    }
+                    val outcome = save?.outcomeHint ?: ApplicantOutcome.NO_HTML
+                    logs += ActionLogEntry(at, p.id, p.displayName, "SUBMIT", false, click.error ?: "fail", outcome)
+                    continue
+                }
+                logLine(p.id, p.displayName, ActionStages.CLICK_DONE, click.label)
+                logLine(p.id, p.displayName, ActionStages.WAIT_SITE)
+                delay(900)
+                var captchaOk = false
+                if (capMonster.settings.value.enabled && capMonster.hasApiKey()) {
+                    logLine(p.id, p.displayName, ActionStages.DETECT_CAPTCHA)
                     val detected = waitForCaptchaKey(25_000)
                     if (detected?.sitekey != null) {
+                        logLine(p.id, p.displayName, ActionStages.WAIT_CAPTCHA, "type=${detected.type}")
                         val pageUrl = detected.url?.takeIf { it.startsWith("http") } ?: url.value
                         val task = when (detected.type) {
                             "turnstile" -> TurnstileTask(pageUrl, detected.sitekey)
@@ -427,25 +481,53 @@ class BrowserViewModel(
                                 val token = out.token
                                 if (!token.isNullOrBlank()) {
                                     runJs(CaptchaPageScripts.injectToken(detected.type ?: "recaptcha", token))
-                                    logs += ActionLogEntry(System.currentTimeMillis(), p.id, p.displayName, "CAPTCHA", true, "token len=${token.length}")
+                                    captchaOk = true
+                                    logLine(p.id, p.displayName, "کپچا تکمیل شد", "token len=${token.length}")
                                     setCaptcha(CaptchaFlowStatus.CAPTCHA_OK, p.displayName)
                                 } else {
-                                    logs += ActionLogEntry(System.currentTimeMillis(), p.id, p.displayName, "CAPTCHA", false, "empty token")
-                                    setCaptcha(CaptchaFlowStatus.CAPTCHA_INVALID, "empty token")
+                                    logLine(p.id, p.displayName, ActionStages.DONE_ERR, "توکن خالی", true)
                                 }
                             }
-                            is SolveOutcome.Failure -> {
-                                logs += ActionLogEntry(System.currentTimeMillis(), p.id, p.displayName, "CAPTCHA", false, out.message)
-                                setCaptcha(CaptchaFlowStatus.NETWORK_ERROR, out.message)
-                            }
+                            is SolveOutcome.Failure -> logLine(p.id, p.displayName, ActionStages.DONE_ERR, out.message, true)
                         }
                     } else {
-                        logs += ActionLogEntry(System.currentTimeMillis(), p.id, p.displayName, "CAPTCHA", false, "no sitekey")
+                        logLine(p.id, p.displayName, "کپچا sitekey یافت نشد", err = true)
                     }
                 }
+                logLine(p.id, p.displayName, ActionStages.CHECK_RESULT)
+                logLine(p.id, p.displayName, ActionStages.GET_HTML)
+                htmlAfter = unwrapJsString(runJs(FormPageScripts.CAPTURE_HTML) ?: "")
+                logLine(p.id, p.displayName, ActionStages.SAVE_HTML, "len=${htmlAfter?.length ?: 0}")
+                val htmlSave = when {
+                    !htmlAfter.isNullOrBlank() -> ctx.output?.saveHtml(p.id, p.displayName, htmlAfter, suffix = if (captchaOk) "" else "_پس_Submit")
+                    !htmlBefore.isNullOrBlank() -> ctx.output?.saveHtml(p.id, p.displayName, htmlBefore, suffix = "_قبل_تنها")
+                    else -> ctx.output?.saveErrorReportHtml(p.id, p.displayName, ActionStages.GET_HTML, "HTML خالی")
+                }
+                if (htmlSave != null) {
+                    if (htmlSave.ok) logLine(p.id, p.displayName, ActionStages.HTML_SAVED, htmlSave.fileName ?: "")
+                    else logLine(p.id, p.displayName, "خطا در ذخیره HTML", htmlSave.message, true)
+                } else {
+                    logLine(p.id, p.displayName, "ذخیره HTML انجام نشد", "پوشه انتخاب نشده", true)
+                }
+                val ok = click.ok
+                val outcome = when {
+                    ok && (htmlSave?.ok == true) && !htmlAfter.isNullOrBlank() -> ApplicantOutcome.SUCCESS
+                    ok && !htmlAfter.isNullOrBlank() -> ApplicantOutcome.PARTIAL
+                    ok -> ApplicantOutcome.NO_HTML
+                    else -> ApplicantOutcome.FAILED
+                }
+                logLine(p.id, p.displayName, if (ok) ActionStages.DONE_OK else ActionStages.DONE_ERR, "outcome=$outcome", !ok)
+                logs += ActionLogEntry(at, p.id, p.displayName, "SUBMIT", ok, "outcome=$outcome captcha=$captchaOk", outcome)
                 delay(500)
             } catch (e: Exception) {
-                logs += ActionLogEntry(System.currentTimeMillis(), p.id, p.displayName, "SUBMIT", false, e.message ?: e.javaClass.simpleName)
+                val msg = e.message ?: e.javaClass.simpleName
+                logLine(p.id, p.displayName, ActionStages.DONE_ERR, msg, true)
+                try {
+                    val html = unwrapJsString(runJs(FormPageScripts.CAPTURE_HTML) ?: "")
+                    if (html.isNotBlank()) ctx.output?.saveHtml(p.id, p.displayName, html, suffix = "_exception", isErrorPage = true)
+                    else ctx.output?.saveErrorReportHtml(p.id, p.displayName, "exception", msg)
+                } catch (_: Exception) {}
+                logs += ActionLogEntry(System.currentTimeMillis(), p.id, p.displayName, "SUBMIT", false, msg, ApplicantOutcome.FAILED)
             }
         }
         return logs
@@ -465,13 +547,21 @@ class BrowserViewModel(
         runner(script) { def.complete(it) }
         return withTimeoutOrNull(12_000) { def.await() }
     }
-    private fun unwrapJsString(raw: String) = raw.trim().removeSurrounding("\"").replace("\\\"", "\"").replace("\\n", "")
-    private data class Detected(val found: Boolean, val type: String?, val sitekey: String?, val invisible: Boolean, val url: String?, val source: String?, val hasIframe: Boolean, val hasWidget: Boolean)
+    private fun unwrapJsString(raw: String) =
+        raw.trim().removeSurrounding("\"").replace("\\\"", "\"").replace("\\n", "")
+    private data class Detected(
+        val found: Boolean, val type: String?, val sitekey: String?, val invisible: Boolean,
+        val url: String?, val source: String?, val hasIframe: Boolean, val hasWidget: Boolean,
+    )
     private fun parseDetect(raw: String?): Detected {
         if (raw.isNullOrBlank() || raw == "null") return Detected(false, null, null, false, null, null, false, false)
         return try {
             val o = JSONObject(unwrapJsString(raw))
-            Detected(o.optBoolean("found"), o.optString("type").ifBlank { null }, o.optString("sitekey").ifBlank { null }, o.optBoolean("invisible", false), o.optString("url").ifBlank { null }, o.optString("source").ifBlank { null }, o.optBoolean("hasIframe"), o.optBoolean("hasWidget"))
+            Detected(
+                o.optBoolean("found"), o.optString("type").ifBlank { null }, o.optString("sitekey").ifBlank { null },
+                o.optBoolean("invisible", false), o.optString("url").ifBlank { null }, o.optString("source").ifBlank { null },
+                o.optBoolean("hasIframe"), o.optBoolean("hasWidget"),
+            )
         } catch (_: Exception) { Detected(false, null, null, false, null, null, false, false) }
     }
     private fun flashMessage(text: String, millis: Long = 2200) {
@@ -484,7 +574,9 @@ class BrowserViewModel(
     }
     companion object {
         fun factory(context: Context) = viewModelFactory {
-            initializer { BrowserViewModel(ProfilesGraph.repository(context), CapMonsterGraph.repository(context)) }
+            initializer {
+                BrowserViewModel(ProfilesGraph.repository(context), CapMonsterGraph.repository(context))
+            }
         }
     }
 }
