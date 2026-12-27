@@ -53,38 +53,32 @@ jobs:
           gradle --no-daemon :app:clean
           gradle --no-daemon :app:assembleDebug
 
-      - name: Verify APK (integrity + signature)
+      - name: Verify APK (must be signed + valid zip)
         run: |
           set -e
           APK=app/build/outputs/apk/debug/app-debug.apk
           test -f "$APK"
           SIZE=$(stat -c%s "$APK")
-          echo "APK size bytes: $SIZE"
-          test "$SIZE" -gt 100000
-          unzip -t "$APK" | tail -5
-          # Must contain classes.dex and AndroidManifest
+          echo "APK size: $SIZE"
+          test "$SIZE" -gt 500000
+          unzip -t "$APK" | tail -3
           unzip -l "$APK" | grep -E 'classes[0-9]*\.dex|AndroidManifest.xml'
-          # Signature verification
           AS=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name apksigner -type f 2>/dev/null | head -1)
-          if [ -z "$AS" ]; then
-            AS=$(find /usr/local -name apksigner -type f 2>/dev/null | head -1)
-          fi
           if [ -n "$AS" ]; then
-            echo "Using apksigner: $AS"
             "$AS" verify --verbose "$APK"
-            "$AS" verify --print-certs "$APK" | head -20
+            "$AS" verify --print-certs "$APK" | head -15
           else
-            echo "apksigner not found; using jarsigner"
-            jarsigner -verify -verbose -certs "$APK" | tail -30
+            jarsigner -verify -certs "$APK" | tail -15
           fi
-          cp "$APK" AppointmentBot-v0.1.51-Android13.apk
-          ls -la AppointmentBot-v0.1.51-Android13.apk
-          echo "PACKAGE=com.appointmentbot.ivsf VERSION=0.1.51"
+          # Single clear filename for the user (NOT a zip of multiple files)
+          cp "$APK" AppointmentBot-INSTALL.apk
+          ls -la AppointmentBot-INSTALL.apk
+          echo "applicationId=com.appointmentbot.app versionName=1.0.0"
 
-      - name: Upload installable APK
+      - name: Upload APK only
         uses: actions/upload-artifact@v4
         with:
-          name: AppointmentBot-v0.1.51-Android13
-          path: AppointmentBot-v0.1.51-Android13.apk
+          name: AppointmentBot-INSTALL
+          path: AppointmentBot-INSTALL.apk
           if-no-files-found: error
           retention-days: 14

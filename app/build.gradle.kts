@@ -9,25 +9,19 @@ android {
     namespace = "com.appointmentbot"
     compileSdk = 34
     defaultConfig {
-        // Unique id so install does not conflict with older packages/signatures
-        applicationId = "com.appointmentbot.ivsf"
+        // Brand-new id: avoids ALL previous signature/package conflicts on the phone
+        applicationId = "com.appointmentbot.app"
         minSdk = 26
         targetSdk = 33
-        versionCode = 51
-        versionName = "0.1.51"
-        // Explicit ABIs for phones (armeabi-v7a + arm64-v8a)
-        ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
-        }
+        versionCode = 60
+        versionName = "1.0.0"
     }
-    // Use Android Gradle Plugin DEFAULT debug keystore (always installable).
-    // Do not point at a custom keystore that can produce incomplete signatures on CI.
     buildTypes {
         getByName("debug") {
             isDebuggable = true
             isMinifyEnabled = false
             isShrinkResources = false
-            // signingConfig left as AGP default debug
+            // AGP default debug keystore (created on CI under ~/.android/debug.keystore)
         }
     }
     buildFeatures { compose = true }
@@ -37,9 +31,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     packaging {
-        jniLibs {
-            useLegacyPackaging = true
-        }
+        jniLibs { useLegacyPackaging = true }
         resources {
             excludes += setOf(
                 "META-INF/LICENSE.md",
