@@ -8,6 +8,8 @@ import com.appointmentbot.automation.ApplicantStatus
 import com.appointmentbot.automation.BackgroundFormEngine
 import com.appointmentbot.capmonster.CapMonsterGraph
 import com.appointmentbot.network.SecureSsl
+import com.appointmentbot.profiles.ProfileDraft
+import com.appointmentbot.profiles.ProfilesGraph
 import com.appointmentbot.schedule.OutputStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,7 +28,7 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
 data class ApplicantUiRow(
-    val index: Int, // 1-based in full list
+    val index: Int,
     val applicant: JsonApplicant,
     val liveStatus: String = "آماده",
     val detail: String = "",
@@ -60,7 +62,9 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = IvsfPrefs(app)
     private val anti = AntiDuplicateStore(app)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val capMonster by lazy { CapMonsterGraph.get(app).repository }
+    private val profiles = ProfilesGraph.repository(app)
+    private val capMonster = CapMonsterGraph.repository(app)
+    private val output = OutputStorage(app)
 
     private val _state = MutableStateFlow(
         IvsfUiState(
@@ -71,7 +75,7 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
             scheduleM = prefs.scheduleMinute,
             scheduleS = prefs.scheduleSecond,
             gapSeconds = prefs.gapSeconds,
-            htmlFolderLabel = prefs.htmlFolderUri?.let { "پوشه انتخاب شده" } ?: "انتخاب نشده",
+            htmlFolderLabel = output.getDisplayName() ?: "انتخاب نشده",
             scheduleArmed = prefs.scheduleEnabled,
         ),
     )
@@ -80,12 +84,11 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
     private var runJob: Job? = null
     private var scheduleJob: Job? = null
     @Volatile private var stopFlag = false
-
     private var sharedTazkira: Uri? = null
 
     init {
         prefs.jsonUri?.let { uri ->
-            viewModelScope.launch { loadJson(Uri.parse(uri), prefs.jsonDisplayName.ifBlank { "JSON" }) }
+            loadJson(Uri.parse(uri), prefs.jsonDisplayName.ifBlank { "JSON" })
         }
         if (prefs.scheduleEnabled) armSchedule(true)
     }
@@ -118,10 +121,9 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(gapSeconds = prefs.gapSeconds) }
     }
 
-    fun setHtmlFolder(uri: Uri, takePersistable: (Uri) -> Unit) {
-        takePersistable(uri)
-        prefs.htmlFolderUri = uri.toString()
-        _state.update { it.copy(htmlFolderLabel = uri.lastPathSegment ?: "پوشه انتخاب شده") }
+    fun setHtmlFolder(uri: Uri, displayName: String?) {
+        output.setTreeUri(uri, displayName)
+        _state.update { it.copy(htmlFolderLabel = output.getDisplayName() ?: "پوشه انتخاب شده") }
     }
 
     fun setTazkira(uri: Uri?) {
@@ -130,7 +132,13 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearStateFor(id: String) {
         anti.clear(id)
-        updateRowById(id, "وضعیت پاک شد — آماده ارسال مجدد", StatusColor.GRAY)
+        _state.update { s ->
+            s.copy(applicants = s.applicants.map {
+                if (it.applicant.id == id)
+                    it.copy(liveStatus = "آماده", detail = "وضعیت پاک شد", color = StatusColor.GRAY)
+                else it
+            })
+        }
     }
 
     fun clearAllStates() {
@@ -142,53 +150,61 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    suspend fun loadJson(uri: Uri, displayName: String) = withContext(Dispatchers.IO) {
-        try {
-            val text = getApplication<Application>().contentResolver.openInputStream(uri)?.use {
-                it.readBytes().toString(Charsets.UTF_8)
-            } ?: error("خواندن فایل ممکن نیست")
-            val list = json.decodeFromString<List<JsonApplicant>>(text)
-            if (list.isEmpty()) error("آرایه JSON خالی است")
-            val ids = list.map { it.id }
-            val dup = ids.groupingBy { it }.eachCount().filter { it.value > 1 }.keys
-            prefs.jsonUri = uri.toString()
-            prefs.jsonDisplayName = displayName
-            val rows = list.mapIndexed { i, a ->
-                val blocked = anti.blockReason(a.id)
-                ApplicantUiRow(
-                    index = i + 1,
-                    applicant = a,
-                    liveStatus = when {
-                        blocked != null -> "ارسال نشد؛ جلوگیری از ثبت تکراری"
-                        a.missingRequired().isNotEmpty() -> "ناقص"
-                        else -> "آماده"
-                    },
-                    detail = blocked ?: a.missingRequired().joinToString().ifBlank { "" },
-                    color = when {
-                        blocked != null -> StatusColor.YELLOW
-                        a.missingRequired().isNotEmpty() -> StatusColor.RED
-                        else -> StatusColor.GRAY
-                    },
-                )
-            }
-            val to = if (prefs.rangeTo <= 0) list.size else prefs.rangeTo
-            _state.update {
-                it.copy(
-                    jsonName = displayName,
-                    jsonValid = true,
-                    jsonError = if (dup.isEmpty()) "" else "شناسه تکراری: ${dup.joinToString()}",
-                    applicants = rows,
-                    total = list.size,
-                    rangeFrom = 1,
-                    rangeTo = list.size.coerceAtLeast(to),
-                    summary = "بارگذاری ${list.size} متقاضی",
-                )
-            }
-            prefs.rangeFrom = 1
-            prefs.rangeTo = list.size
-        } catch (e: Exception) {
-            _state.update {
-                it.copy(jsonValid = false, jsonError = e.message ?: "خطای JSON", applicants = emptyList(), total = 0)
+    fun loadJson(uri: Uri, displayName: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                try {
+                    val text = getApplication<Application>().contentResolver.openInputStream(uri)?.use {
+                        it.readBytes().toString(Charsets.UTF_8)
+                    } ?: error("خواندن فایل ممکن نیست")
+                    val list = json.decodeFromString<List<JsonApplicant>>(text)
+                    if (list.isEmpty()) error("آرایه JSON خالی است")
+                    val ids = list.map { it.id }
+                    val dup = ids.groupingBy { it }.eachCount().filter { it.value > 1 }.keys
+                    prefs.jsonUri = uri.toString()
+                    prefs.jsonDisplayName = displayName
+                    val rows = list.mapIndexed { i, a ->
+                        val blocked = anti.blockReason(a.id)
+                        ApplicantUiRow(
+                            index = i + 1,
+                            applicant = a,
+                            liveStatus = when {
+                                blocked != null -> "ارسال نشد؛ جلوگیری از ثبت تکراری"
+                                a.missingRequired().isNotEmpty() -> "ناقص"
+                                else -> "آماده"
+                            },
+                            detail = blocked ?: a.missingRequired().joinToString().ifBlank { "" },
+                            color = when {
+                                blocked != null -> StatusColor.YELLOW
+                                a.missingRequired().isNotEmpty() -> StatusColor.RED
+                                else -> StatusColor.GRAY
+                            },
+                        )
+                    }
+                    _state.update {
+                        it.copy(
+                            jsonName = displayName,
+                            jsonValid = true,
+                            jsonError = if (dup.isEmpty()) "" else "شناسه تکراری: ${dup.joinToString()}",
+                            applicants = rows,
+                            total = list.size,
+                            rangeFrom = 1,
+                            rangeTo = list.size,
+                            summary = "بارگذاری ${list.size} متقاضی",
+                        )
+                    }
+                    prefs.rangeFrom = 1
+                    prefs.rangeTo = list.size
+                } catch (e: Exception) {
+                    _state.update {
+                        it.copy(
+                            jsonValid = false,
+                            jsonError = e.message ?: "خطای JSON",
+                            applicants = emptyList(),
+                            total = 0,
+                        )
+                    }
+                }
             }
         }
     }
@@ -205,10 +221,10 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
                     .build()
                 client.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
-                    val ok = resp.isSuccessful && body.contains("appointment", ignoreCase = true)
                     _state.update {
                         it.copy(
-                            siteTest = if (ok) "اتصال موفق — HTTP ${resp.code} (${body.length} بایت)"
+                            siteTest = if (resp.isSuccessful)
+                                "اتصال HTTP ${resp.code} — ${body.length} بایت"
                             else "پاسخ نامعتبر HTTP ${resp.code}",
                         )
                     }
@@ -243,7 +259,12 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
                 var waitMs = java.time.Duration.between(now, target).toMillis()
                 if (waitMs <= 0) waitMs += 24 * 60 * 60 * 1000L
                 _state.update {
-                    it.copy(summary = "زمان‌بندی فعال — اجرای بعدی ${prefs.scheduleHour.toString().padStart(2,'0')}:${prefs.scheduleMinute.toString().padStart(2,'0')}:${prefs.scheduleSecond.toString().padStart(2,'0')}")
+                    it.copy(
+                        summary = "زمان‌بندی فعال — بعدی " +
+                            "${prefs.scheduleHour.toString().padStart(2, '0')}:" +
+                            "${prefs.scheduleMinute.toString().padStart(2, '0')}:" +
+                            "${prefs.scheduleSecond.toString().padStart(2, '0')}",
+                    )
                 }
                 delay(waitMs)
                 if (!prefs.scheduleEnabled) break
@@ -263,15 +284,12 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
         val to = (if (s.rangeTo <= 0) s.total else s.rangeTo).coerceAtMost(s.total)
         _state.update { it.copy(running = true, summary = "اجرا از $from تا $to") }
 
-        val out = prefs.htmlFolderAsUri()?.let { OutputStorage(getApplication(), it) }
-        // ProfileRepository is required by engine — use a lightweight in-memory adapter via graph if available
-        val engine = try {
-            val profiles = com.appointmentbot.profiles.ProfileRepository.create(getApplication())
-            BackgroundFormEngine(getApplication(), profiles, capMonster, out)
-        } catch (e: Exception) {
-            _state.update { it.copy(running = false, summary = "خطای آماده‌سازی موتور: ${e.message}") }
-            return
-        }
+        val engine = BackgroundFormEngine(
+            getApplication(),
+            profiles,
+            capMonster,
+            output,
+        )
 
         var ok = 0
         var fail = 0
@@ -294,19 +312,11 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             updateRow(row.index, "در حال پردازش", "ارسال به سایت…", StatusColor.BLUE)
-            val profile = row.applicant.toProfile()
+            val a = row.applicant
+            val draft = a.toDraft()
             try {
-                // Ensure profile exists in repo for field value lookup
-                try {
-                    val repo = com.appointmentbot.profiles.ProfileRepository.create(getApplication())
-                    // best-effort upsert if API exists
-                    runCatching {
-                        val m = repo.javaClass.methods.firstOrNull { it.name.contains("upsert", true) || it.name == "save" }
-                        m?.invoke(repo, profile)
-                    }
-                } catch (_: Exception) {
-                }
-
+                profiles.save(draft)
+                val profile = profiles.get(a.id) ?: a.toProfile()
                 val result = engine.runSubmit(
                     profile = profile,
                     sharedTazkiraUri = sharedTazkira,
@@ -328,21 +338,15 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
                 when {
                     rt.status == ApplicantStatus.TICKET_RECEIVED || rt.status == ApplicantStatus.BOOKED -> {
                         ok++
-                        anti.put(
-                            AntiDuplicateStore.Record(
-                                row.applicant.id, "SUCCESS", result.httpCode, ticket,
-                                rt.message,
-                            ),
-                        )
+                        anti.put(AntiDuplicateStore.Record(a.id, "SUCCESS", result.httpCode, ticket, rt.message))
                         updateRow(row.index, "موفق", ticket ?: rt.message, StatusColor.GREEN)
-                        writeHtmlReport(out, row, "SUCCESS", result.responseBody, result.httpCode, ticket)
+                        writeHtmlReport(row, "SUCCESS", result.responseBody, result.httpCode, ticket)
                     }
                     result.httpCode != null && result.httpCode in 200..299 && ticket.isNullOrBlank() -> {
-                        // HTTP 200 without ticket → UNKNOWN to prevent blind retry
                         fail++
                         anti.put(
                             AntiDuplicateStore.Record(
-                                row.applicant.id, "UNKNOWN", result.httpCode, null,
+                                a.id, "UNKNOWN", result.httpCode, null,
                                 "HTTP ${result.httpCode} بدون شماره تیکت | ${rt.message}",
                             ),
                         )
@@ -352,40 +356,32 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
                             "HTTP ${result.httpCode} دریافت شد اما شماره تیکت پیدا نشد؛ ارسال مجدد خودکار نشد.",
                             StatusColor.YELLOW,
                         )
-                        writeHtmlReport(out, row, "UNKNOWN", result.responseBody, result.httpCode, null)
+                        writeHtmlReport(row, "UNKNOWN", result.responseBody, result.httpCode, null)
                     }
                     else -> {
                         fail++
-                        anti.put(
-                            AntiDuplicateStore.Record(
-                                row.applicant.id, "FAILED", result.httpCode, null, rt.message,
-                            ),
-                        )
+                        anti.put(AntiDuplicateStore.Record(a.id, "FAILED", result.httpCode, null, rt.message))
                         updateRow(row.index, "ناموفق", rt.message, StatusColor.RED)
-                        writeHtmlReport(out, row, "FAILED", result.responseBody, result.httpCode, null)
+                        writeHtmlReport(row, "FAILED", result.responseBody, result.httpCode, null)
                     }
                 }
             } catch (e: Exception) {
                 fail++
                 val msg = SecureSsl.describeSslError(e)
-                anti.put(AntiDuplicateStore.Record(row.applicant.id, "FAILED", null, null, msg))
+                anti.put(AntiDuplicateStore.Record(a.id, "FAILED", null, null, msg))
                 updateRow(row.index, "خطا", msg, StatusColor.RED)
-                writeHtmlReport(out, row, "FAILED", null, null, null, extra = msg)
+                writeHtmlReport(row, "FAILED", null, null, null, extra = msg)
             }
 
             if (!stopFlag && prefs.gapSeconds > 0) delay(prefs.gapSeconds * 1000L)
         }
 
         _state.update {
-            it.copy(
-                running = false,
-                summary = "پایان: موفق $ok، ناموفق $fail، ردشده/تکراری $skip",
-            )
+            it.copy(running = false, summary = "پایان: موفق $ok، ناموفق $fail، ردشده/تکراری $skip")
         }
     }
 
-    private fun writeHtmlReport(
-        out: OutputStorage?,
+    private suspend fun writeHtmlReport(
         row: ApplicantUiRow,
         status: String,
         body: String?,
@@ -393,7 +389,6 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
         ticket: String?,
         extra: String? = null,
     ) {
-        if (out == null) return
         val a = row.applicant
         val now = ZonedDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
         val html = buildString {
@@ -409,36 +404,66 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
             if (!extra.isNullOrBlank()) {
                 append("<p>note: "); append(extra); append("</p>")
             }
-            // Do not embed captcha tokens / cookies
             if (!body.isNullOrBlank()) {
-                append("<hr><h2>پاسخ سایت (بدون داده حساس نشست)</h2><pre>")
+                append("<hr><h2>پاسخ سایت</h2><pre>")
                 append(body.take(200_000).replace("<", "&lt;"))
                 append("</pre>")
             }
             append("</body></html>")
         }
-        try {
-            // fire-and-forget in coroutine context already IO
-            kotlinx.coroutines.runBlocking {
-                out.savePageSnapshot(a.id, a.displayName, "result_$status.html", html)
-            }
-        } catch (_: Exception) {
+        runCatching {
+            output.savePageSnapshot(a.id, a.displayName, "result_$status.html", html)
         }
     }
 
     private fun updateRow(index: Int, status: String, detail: String, color: StatusColor) {
         _state.update { s ->
-            s.copy(applicants = s.applicants.map {
-                if (it.index == index) it.copy(liveStatus = status, detail = detail, color = color) else it
-            })
+            s.copy(
+                applicants = s.applicants.map {
+                    if (it.index == index) it.copy(liveStatus = status, detail = detail, color = color) else it
+                },
+            )
         }
     }
+}
 
-    private fun updateRowById(id: String, status: String, color: StatusColor) {
-        _state.update { s ->
-            s.copy(applicants = s.applicants.map {
-                if (it.applicant.id == id) it.copy(liveStatus = status, color = color) else it
-            })
-        }
+private fun JsonApplicant.toDraft(): ProfileDraft {
+    val team = when {
+        appointmentPlace.equals("team3", true) -> "team3"
+        appointmentPlace.equals("team2", true) -> "team2"
+        appointmentPlace.equals("team1", true) -> "team1"
+        appointmentPlace.isNotBlank() -> appointmentPlace
+        else -> ""
     }
+    return ProfileDraft(
+        id = id,
+        displayName = displayName,
+        name = fullName,
+        surname = surname,
+        fathersName = fatherName,
+        grandfathersName = grandfatherName,
+        mothersName = motherName,
+        dateOfBirth = birthGregorian.ifBlank { birthJalali },
+        gender = gender,
+        occupation = occupation,
+        religion = religion,
+        country = country,
+        province = province,
+        city = city,
+        durationOfResidenceAbroad = residenceDuration,
+        lastReturnDateToAfghanistan = lastReturnDate,
+        currentResidenced = currentResidence,
+        numberOfChildren = numberOfChildren,
+        chNames = familyNames,
+        maritalStatus = maritalStatus,
+        motherTongue = motherTongue,
+        thumbprint = ethnicity,
+        phoneNumber = phone,
+        emailAddress = email,
+        postAddress = postAddress,
+        team = team,
+        team2Detail = if (team == "team2") documentDetail else "",
+        team3Detail = if (team == "team3") documentDetail else documentDetail,
+        foreignDocumentNumber = foreignDocumentNumber,
+    )
 }

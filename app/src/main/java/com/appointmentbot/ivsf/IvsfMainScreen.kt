@@ -13,12 +13,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -54,7 +54,7 @@ fun IvsfMainRoute(vm: IvsfViewModel = viewModel()) {
             } catch (_: Exception) {
             }
             val name = uri.lastPathSegment?.substringAfterLast('/') ?: "applicants.json"
-            vm.viewModelScopeLaunchLoad(uri, name)
+            vm.loadJson(uri, name)
         }
     }
 
@@ -62,15 +62,7 @@ fun IvsfMainRoute(vm: IvsfViewModel = viewModel()) {
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri: Uri? ->
         if (uri != null) {
-            vm.setHtmlFolder(uri) { u ->
-                try {
-                    ctx.contentResolver.takePersistableUriPermission(
-                        u,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                    )
-                } catch (_: Exception) {
-                }
-            }
+            vm.setHtmlFolder(uri, uri.lastPathSegment)
         }
     }
 
@@ -102,9 +94,10 @@ fun IvsfMainRoute(vm: IvsfViewModel = viewModel()) {
         )
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { jsonPicker.launch(arrayOf("application/json", "*/*")) }, Modifier.weight(1f)) {
-                Text("انتخاب JSON")
-            }
+            OutlinedButton(
+                onClick = { jsonPicker.launch(arrayOf("application/json", "text/*", "*/*")) },
+                modifier = Modifier.weight(1f),
+            ) { Text("انتخاب JSON") }
             OutlinedButton(onClick = { folderPicker.launch(null) }, Modifier.weight(1f)) {
                 Text("ذخیره HTML")
             }
@@ -113,70 +106,82 @@ fun IvsfMainRoute(vm: IvsfViewModel = viewModel()) {
             }
         }
 
-        if (state.jsonValid) {
-            Text("JSON: معتبر ✓  — ${state.jsonName}", color = Color(0xFF1565C0))
-        } else if (state.jsonError.isNotBlank()) {
-            Text("JSON: ${state.jsonError}", color = Color.Red)
-        }
-        if (state.jsonError.isNotBlank() && state.jsonValid) {
-            Text(state.jsonError, color = Color(0xFFC62828), fontSize = 12.sp)
+        when {
+            state.jsonValid -> Text("JSON: معتبر ✓ — ${state.jsonName}", color = Color(0xFF1565C0))
+            state.jsonError.isNotBlank() -> Text("JSON: ${state.jsonError}", color = Color.Red)
         }
         Text("پوشه HTML: ${state.htmlFolderLabel}", fontSize = 12.sp)
-        if (state.siteTest.isNotBlank()) {
-            Text(state.siteTest, fontSize = 12.sp)
-        }
+        if (state.siteTest.isNotBlank()) Text(state.siteTest, fontSize = 12.sp)
 
         Text("ساعت اجرای روزانه (ساعت:دقیقه:ثانیه)", fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TimeField(state.scheduleH, "س") { vm.setSchedule(it, state.scheduleM, state.scheduleS) }
-            TimeField(state.scheduleM, "د") { vm.setSchedule(state.scheduleH, it, state.scheduleS) }
-            TimeField(state.scheduleS, "ث") { vm.setSchedule(state.scheduleH, state.scheduleM, it) }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SmallIntField(state.scheduleH) { vm.setSchedule(it, state.scheduleM, state.scheduleS) }
+            Text(":")
+            SmallIntField(state.scheduleM) { vm.setSchedule(state.scheduleH, it, state.scheduleS) }
+            Text(":")
+            SmallIntField(state.scheduleS) { vm.setSchedule(state.scheduleH, state.scheduleM, it) }
+            Spacer(Modifier.width(8.dp))
             Text("فاصله")
-            TimeField(state.gapSeconds, "ثانیه") { vm.setGap(it) }
+            SmallIntField(state.gapSeconds) { vm.setGap(it) }
         }
 
-        Text("بازه ردیف‌ها (بدون احتساب سطر عنوان): از ردیف تا ردیف", fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TimeField(state.rangeFrom, "از") { vm.setRange(it, state.rangeTo) }
-            TimeField(state.rangeTo, "تا") { vm.setRange(state.rangeFrom, it) }
-            Text("${state.total} نفر", Modifier.align(Alignment.CenterVertically))
+        Text("بازه ردیف‌ها: از / تا", fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            SmallIntField(state.rangeFrom) { vm.setRange(it, state.rangeTo) }
+            Text("تا")
+            SmallIntField(state.rangeTo) { vm.setRange(state.rangeFrom, it) }
+            Text("${state.total} نفر")
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = { vm.armSchedule(true) },
-                enabled = !state.running,
-                modifier = Modifier.weight(1f),
-            ) { Text("اجرای ساعت") }
-            Button(
-                onClick = { vm.runManual() },
-                enabled = !state.running,
-                modifier = Modifier.weight(1f),
-            ) { Text("اجرای دستی") }
+            Button(onClick = { vm.armSchedule(true) }, enabled = !state.running, modifier = Modifier.weight(1f)) {
+                Text("اجرای ساعت")
+            }
+            Button(onClick = { vm.runManual() }, enabled = !state.running, modifier = Modifier.weight(1f)) {
+                Text("اجرای دستی")
+            }
             OutlinedButton(onClick = { vm.stop() }, Modifier.weight(1f)) { Text("توقف") }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { tazkiraPicker.launch(arrayOf("image/*")) }) {
-                Text("عکس تذکره مشترک")
+                Text("عکس تذکره")
             }
             OutlinedButton(onClick = { showSettings = !showSettings }) {
                 Text(if (showSettings) "بستن تنظیمات" else "تنظیمات")
             }
             OutlinedButton(onClick = { vm.clearAllStates() }) {
-                Text("پاک‌سازی وضعیت تکراری")
+                Text("پاک وضعیت تکراری")
             }
         }
 
         if (showSettings) {
-            SettingsPanel(state, vm)
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("۱) فایل و اطلاعات", fontWeight = FontWeight.Bold)
+                    Text("JSON: ${state.jsonName.ifBlank { "—" }}")
+                    Text("پوشه HTML: ${state.htmlFolderLabel}")
+                    Text("بازه: ${state.rangeFrom}–${state.rangeTo} از ${state.total}")
+                    Text("۲) اجرا و ارتباط", fontWeight = FontWeight.Bold)
+                    Text(
+                        "ساعت: ${state.scheduleH.toString().padStart(2, '0')}:" +
+                            "${state.scheduleM.toString().padStart(2, '0')}:" +
+                            "${state.scheduleS.toString().padStart(2, '0')} | فاصله ${state.gapSeconds}ث",
+                    )
+                    Text("زمان‌بندی: ${if (state.scheduleArmed) "فعال" else "خاموش"}")
+                    if (state.scheduleArmed) {
+                        OutlinedButton(onClick = { vm.armSchedule(false) }) { Text("خاموش کردن زمان‌بندی") }
+                    }
+                }
+            }
         }
 
-        if (state.summary.isNotBlank()) {
-            Text(state.summary, fontWeight = FontWeight.Medium)
-        }
+        if (state.summary.isNotBlank()) Text(state.summary, fontWeight = FontWeight.Medium)
 
-        Text("گزارش زنده هر ردیف (برای باز/بسته کردن لمس کنید)", fontSize = 13.sp)
+        Text("گزارش زنده هر ردیف (لمس برای جزئیات)", fontSize = 13.sp)
 
         OutlinedTextField(
             value = state.search,
@@ -207,10 +212,9 @@ fun IvsfMainRoute(vm: IvsfViewModel = viewModel()) {
                 ) {
                     Column(Modifier.padding(10.dp)) {
                         Text(
-                            "ردیف اکسل | ${row.index} | ${row.index}-${state.total} | ${row.applicant.displayName}",
+                            "ردیف ${row.index} | ${row.applicant.displayName}",
                             fontWeight = FontWeight.SemiBold,
                         )
-                        // Keep label style close to old app; source is JSON not Excel
                         Text(row.liveStatus)
                         if (row.expanded && row.detail.isNotBlank()) {
                             Spacer(Modifier.height(4.dp))
@@ -227,32 +231,7 @@ fun IvsfMainRoute(vm: IvsfViewModel = viewModel()) {
 }
 
 @Composable
-private fun SettingsPanel(state: IvsfUiState, vm: IvsfViewModel) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("۱) مدیریت فایل و اطلاعات", fontWeight = FontWeight.Bold)
-            Text("JSON: ${state.jsonName.ifBlank { "—" }}")
-            Text("پوشه HTML: ${state.htmlFolderLabel}")
-            Text("بازه: ${state.rangeFrom} تا ${state.rangeTo} از ${state.total}")
-
-            Text("۲) اجرای عملیات و ارتباط", fontWeight = FontWeight.Bold)
-            Text(
-                "ساعت روزانه: ${state.scheduleH.toString().padStart(2, '0')}:" +
-                    "${state.scheduleM.toString().padStart(2, '0')}:" +
-                    "${state.scheduleS.toString().padStart(2, '0')}",
-            )
-            Text("فاصله بین متقاضیان: ${state.gapSeconds} ثانیه")
-            Text("زمان‌بندی: ${if (state.scheduleArmed) "فعال" else "خاموش"}")
-            Text("CapMonster از منوی قبلی در صورت نیاز در همین موتور استفاده می‌شود.")
-            if (state.scheduleArmed) {
-                OutlinedButton(onClick = { vm.armSchedule(false) }) { Text("خاموش کردن زمان‌بندی") }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TimeField(value: Int, label: String, onChange: (Int) -> Unit) {
+private fun SmallIntField(value: Int, onChange: (Int) -> Unit) {
     var text by remember(value) { mutableStateOf(value.toString()) }
     OutlinedTextField(
         value = text,
@@ -260,20 +239,7 @@ private fun TimeField(value: Int, label: String, onChange: (Int) -> Unit) {
             text = it.filter { ch -> ch.isDigit() }.take(3)
             text.toIntOrNull()?.let(onChange)
         },
-        label = { Text(label) },
-        modifier = Modifier.fillMaxWidth(0.22f),
+        modifier = Modifier.width(72.dp),
         singleLine = true,
     )
-}
-
-/** Helper so composable can trigger suspend load without exposing scope. */
-private fun IvsfViewModel.viewModelScopeLaunchLoad(uri: Uri, name: String) {
-    val vm = this
-    androidx.lifecycle.viewModelScope.let { }
-    // use internal public method via launch on viewModelScope — exposed:
-    loadJsonAsync(uri, name)
-}
-
-fun IvsfViewModel.loadJsonAsync(uri: Uri, name: String) {
-    // defined below via extension in same file using reflection-free approach
 }
