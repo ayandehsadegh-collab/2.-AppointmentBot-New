@@ -9,28 +9,28 @@ android {
     namespace = "com.appointmentbot"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.appointmentbot"
+        // New id avoids INSTALL_FAILED_UPDATE_INCOMPATIBLE with older installs
+        applicationId = "com.appointmentbot.ivsf"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 43
-        versionName = "0.1.43"
+        targetSdk = 34
+        versionCode = 50
+        versionName = "0.1.50"
     }
     signingConfigs {
-        create("appDebug") {
-            val ks = file("keystore/appointmentbot-debug.jks")
-            if (ks.exists()) {
-                storeFile = ks
-                storePassword = "android"
-                keyAlias = "appointmentbot"
-                keyPassword = "android"
-            }
+        create("releaseDebug") {
+            val ks = file("keystore/debug.jks")
+            storeFile = ks
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+            storeType = "JKS"
         }
     }
     buildTypes {
         getByName("debug") {
             isDebuggable = true
-            signingConfig = signingConfigs.findByName("appDebug")
-                ?: signingConfigs.getByName("debug")
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("releaseDebug")
         }
     }
     buildFeatures { compose = true }
@@ -41,6 +41,9 @@ android {
     kotlinOptions { jvmTarget = "17" }
     packaging {
         jniLibs { useLegacyPackaging = true }
+        resources {
+            excludes += setOf("META-INF/LICENSE.md", "META-INF/LICENSE-notice.md")
+        }
     }
     testOptions { unitTests.isReturnDefaultValues = true }
 }
