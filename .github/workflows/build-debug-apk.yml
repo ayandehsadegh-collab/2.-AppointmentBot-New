@@ -17,19 +17,26 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Decode debug keystore (JKS)
-        run: |
-          mkdir -p app/keystore
-          base64 -d app/keystore/debug.jks.b64 > app/keystore/debug.jks
-          ls -la app/keystore/debug.jks
-          # sanity: must be non-empty
-          test -s app/keystore/debug.jks
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Ensure standard Android debug keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          KS="$HOME/.android/debug.keystore"
+          if [ ! -f "$KS" ]; then
+            keytool -genkeypair -v \
+              -keystore "$KS" \
+              -storepass android \
+              -keypass android \
+              -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          ls -la "$KS"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -39,34 +46,45 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools build-tools;34.0.0
+          packages: platform-tools build-tools;34.0.0 platforms;android-34
 
-      - name: Build Debug APK
-        run: gradle --no-daemon :app:assembleDebug
-
-      - name: Verify APK signature and package
+      - name: Clean and assembleDebug
         run: |
-          APK=app/build/outputs/apk/debug/app-debug.apk
-          ls -la "$APK"
-          unzip -t "$APK" | tail -5
-          # apksigner if available
-          if command -v apksigner >/dev/null 2>&1; then
-            apksigner verify --verbose "$APK" || true
-          else
-            find "$ANDROID_SDK_ROOT" -name apksigner -type f 2>/dev/null | head -3
-            AS=$(find "$ANDROID_HOME" "$ANDROID_SDK_ROOT" -name apksigner -type f 2>/dev/null | head -1)
-            if [ -n "$AS" ]; then "$AS" verify --verbose "$APK"; fi
-          fi
-          cp "$APK" AppointmentBot-v0.1.50-install.apk
-          # dual copy for clarity
-          ls -la AppointmentBot-v0.1.50-install.apk
+          gradle --no-daemon :app:clean
+          gradle --no-daemon :app:assembleDebug
 
-      - name: Upload APK
+      - name: Verify APK (integrity + signature)
+        run: |
+          set -e
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          test -f "$APK"
+          SIZE=$(stat -c%s "$APK")
+          echo "APK size bytes: $SIZE"
+          test "$SIZE" -gt 100000
+          unzip -t "$APK" | tail -5
+          # Must contain classes.dex and AndroidManifest
+          unzip -l "$APK" | grep -E 'classes[0-9]*\.dex|AndroidManifest.xml'
+          # Signature verification
+          AS=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name apksigner -type f 2>/dev/null | head -1)
+          if [ -z "$AS" ]; then
+            AS=$(find /usr/local -name apksigner -type f 2>/dev/null | head -1)
+          fi
+          if [ -n "$AS" ]; then
+            echo "Using apksigner: $AS"
+            "$AS" verify --verbose "$APK"
+            "$AS" verify --print-certs "$APK" | head -20
+          else
+            echo "apksigner not found; using jarsigner"
+            jarsigner -verify -verbose -certs "$APK" | tail -30
+          fi
+          cp "$APK" AppointmentBot-v0.1.51-Android13.apk
+          ls -la AppointmentBot-v0.1.51-Android13.apk
+          echo "PACKAGE=com.appointmentbot.ivsf VERSION=0.1.51"
+
+      - name: Upload installable APK
         uses: actions/upload-artifact@v4
         with:
-          name: AppointmentBot-INSTALL
-          path: |
-            AppointmentBot-v0.1.50-install.apk
-            app/build/outputs/apk/debug/app-debug.apk
+          name: AppointmentBot-v0.1.51-Android13
+          path: AppointmentBot-v0.1.51-Android13.apk
           if-no-files-found: error
           retention-days: 14

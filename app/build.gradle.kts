@@ -7,30 +7,27 @@ plugins {
 }
 android {
     namespace = "com.appointmentbot"
-    compileSdk = 35
+    compileSdk = 34
     defaultConfig {
-        // New id avoids INSTALL_FAILED_UPDATE_INCOMPATIBLE with older installs
+        // Unique id so install does not conflict with older packages/signatures
         applicationId = "com.appointmentbot.ivsf"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 50
-        versionName = "0.1.50"
-    }
-    signingConfigs {
-        create("releaseDebug") {
-            val ks = file("keystore/debug.jks")
-            storeFile = ks
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-            storeType = "JKS"
+        targetSdk = 33
+        versionCode = 51
+        versionName = "0.1.51"
+        // Explicit ABIs for phones (armeabi-v7a + arm64-v8a)
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
         }
     }
+    // Use Android Gradle Plugin DEFAULT debug keystore (always installable).
+    // Do not point at a custom keystore that can produce incomplete signatures on CI.
     buildTypes {
         getByName("debug") {
             isDebuggable = true
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("releaseDebug")
+            isShrinkResources = false
+            // signingConfig left as AGP default debug
         }
     }
     buildFeatures { compose = true }
@@ -40,9 +37,15 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     packaging {
-        jniLibs { useLegacyPackaging = true }
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
-            excludes += setOf("META-INF/LICENSE.md", "META-INF/LICENSE-notice.md")
+            excludes += setOf(
+                "META-INF/LICENSE.md",
+                "META-INF/LICENSE-notice.md",
+                "META-INF/DEPENDENCIES",
+            )
         }
     }
     testOptions { unitTests.isReturnDefaultValues = true }
