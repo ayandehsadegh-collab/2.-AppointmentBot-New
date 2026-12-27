@@ -13,7 +13,7 @@ class FormFillPlannerTest {
         displayName = "Test",
         name = "Ahmad",
         surname = "Karimi",
-        dateOfBirth = "1990-01-01",
+        dateOfBirth = "90/01/01",
         gender = "Male",
         phoneNumber = "+989121234567",
         emailAddress = "a@k.com",
@@ -24,7 +24,7 @@ class FormFillPlannerTest {
         val values = mapOf(
             "name" to "Ahmad",
             "surname" to "Karimi",
-            "dateOfBirth" to "1990-01-01",
+            "dateOfBirth" to "90/01/01",
             "gender" to "Male",
             "phoneNumber" to "+989121234567",
             "emailAddress" to "a@k.com",
@@ -42,6 +42,9 @@ class FormFillPlannerTest {
         assertEquals(FillStatus.OK, phone.status)
         val file = plan.rows.first { it.profileField == "document_tazkira" }
         assertEquals(FillStatus.FILE, file.status)
+        val dob = plan.rows.first { it.profileField == "dateOfBirth" }
+        assertEquals("90/01/01", dob.displayValue)
+        assertEquals(FillStatus.OK, dob.status)
     }
 
     @Test fun jsContainsMappedValues() {
