@@ -14,6 +14,9 @@ import com.appointmentbot.profiles.ProfilesGraph
 import com.appointmentbot.schedule.OutputStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +24,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.Request
@@ -50,7 +55,6 @@ data class IvsfUiState(
     val scheduleH: Int = 3,
     val scheduleM: Int = 30,
     val scheduleS: Int = 0,
-    val gapSeconds: Int = 7,
     val htmlFolderLabel: String = "انتخاب نشده",
     val siteTest: String = "",
     val running: Boolean = false,
@@ -75,7 +79,6 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
             scheduleH = prefs.scheduleHour,
             scheduleM = prefs.scheduleMinute,
             scheduleS = prefs.scheduleSecond,
-            gapSeconds = prefs.gapSeconds,
             htmlFolderLabel = output.getDisplayName() ?: "انتخاب نشده",
             scheduleArmed = prefs.scheduleEnabled,
         ),
@@ -115,11 +118,6 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(scheduleH = prefs.scheduleHour, scheduleM = prefs.scheduleMinute, scheduleS = prefs.scheduleSecond)
         }
-    }
-
-    fun setGap(sec: Int) {
-        prefs.gapSeconds = sec.coerceIn(0, 600)
-        _state.update { it.copy(gapSeconds = prefs.gapSeconds) }
     }
 
     fun setHtmlFolder(uri: Uri, displayName: String?) {
@@ -225,7 +223,7 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update {
                         it.copy(
                             siteTest = if (resp.isSuccessful)
-                                "اتصال HTTP ${resp.code} — ${body.length} بایت"
+                                "اتصال موفق HTTP ${resp.code} — ${body.length} بایت"
                             else "پاسخ نامعتبر HTTP ${resp.code}",
                         )
                     }
@@ -283,97 +281,101 @@ class IvsfViewModel(app: Application) : AndroidViewModel(app) {
         }
         val from = s.rangeFrom.coerceAtLeast(1)
         val to = (if (s.rangeTo <= 0) s.total else s.rangeTo).coerceAtMost(s.total)
-        _state.update { it.copy(running = true, summary = "اجرا از $from تا $to") }
+        val batch = s.applicants.filter { it.index in from..to }
+        _state.update { it.copy(running = true, summary = "ارسال هم‌زمان ${batch.size} نفر (ردیف $from تا $to)") }
 
-        val engine = BackgroundFormEngine(getApplication(), profiles, capMonster, output)
-
+        val okLock = Mutex()
         var ok = 0
         var fail = 0
         var skip = 0
-        for (row in s.applicants) {
-            if (stopFlag) break
-            if (row.index < from || row.index > to) continue
 
-            val block = anti.blockReason(row.applicant.id)
-            if (block != null) {
-                skip++
-                updateRow(row.index, "ارسال نشد؛ جلوگیری از ثبت تکراری", block, StatusColor.YELLOW)
-                continue
-            }
-            val miss = row.applicant.missingRequired()
-            if (miss.isNotEmpty()) {
-                fail++
-                updateRow(row.index, "ناقص", miss.joinToString(), StatusColor.RED)
-                continue
-            }
+        coroutineScope {
+            val jobs = batch.map { row ->
+                async(Dispatchers.IO) {
+                    if (stopFlag) return@async
+                    val engine = BackgroundFormEngine(getApplication(), profiles, capMonster, output)
 
-            updateRow(row.index, "در حال پردازش", "ارسال به سایت…", StatusColor.BLUE)
-            val a = row.applicant
-            try {
-                profiles.save(a.toDraft())
-                val profile = profiles.get(a.id) ?: a.toProfile()
-                val result = engine.runSubmit(
-                    profile = profile,
-                    sharedTazkiraUri = sharedTazkira,
-                    onStatus = { rt ->
-                        val col = when (rt.status) {
-                            ApplicantStatus.TICKET_RECEIVED, ApplicantStatus.BOOKED, ApplicantStatus.SUCCESS_PAGE -> StatusColor.GREEN
-                            ApplicantStatus.ERROR_NETWORK, ApplicantStatus.ERROR_SERVER, ApplicantStatus.ERROR_FORM,
-                            ApplicantStatus.ERROR_CAPTCHA, ApplicantStatus.CAPTCHA_SITE_REJECTED -> StatusColor.RED
-                            ApplicantStatus.CAPTCHA_WAITING, ApplicantStatus.CAPTCHA_NEEDED,
-                            ApplicantStatus.SUBMITTING, ApplicantStatus.FILLING_FORM, ApplicantStatus.WAITING_SITE -> StatusColor.BLUE
-                            else -> StatusColor.YELLOW
+                    val block = anti.blockReason(row.applicant.id)
+                    if (block != null) {
+                        okLock.withLock { skip++ }
+                        updateRow(row.index, "ارسال نشد؛ جلوگیری از ثبت تکراری", block, StatusColor.YELLOW)
+                        return@async
+                    }
+                    val miss = row.applicant.missingRequired()
+                    if (miss.isNotEmpty()) {
+                        okLock.withLock { fail++ }
+                        updateRow(row.index, "ناقص", miss.joinToString(), StatusColor.RED)
+                        return@async
+                    }
+
+                    updateRow(row.index, "در حال پردازش", "ارسال هم‌زمان…", StatusColor.BLUE)
+                    val a = row.applicant
+                    try {
+                        profiles.save(a.toDraft())
+                        val profile = profiles.get(a.id) ?: a.toProfile()
+                        val result = engine.runSubmit(
+                            profile = profile,
+                            sharedTazkiraUri = sharedTazkira,
+                            onStatus = { rt ->
+                                val col = when (rt.status) {
+                                    ApplicantStatus.TICKET_RECEIVED, ApplicantStatus.BOOKED, ApplicantStatus.SUCCESS_PAGE -> StatusColor.GREEN
+                                    ApplicantStatus.ERROR_NETWORK, ApplicantStatus.ERROR_SERVER, ApplicantStatus.ERROR_FORM,
+                                    ApplicantStatus.ERROR_CAPTCHA, ApplicantStatus.CAPTCHA_SITE_REJECTED -> StatusColor.RED
+                                    ApplicantStatus.CAPTCHA_WAITING, ApplicantStatus.CAPTCHA_NEEDED,
+                                    ApplicantStatus.SUBMITTING, ApplicantStatus.FILLING_FORM, ApplicantStatus.WAITING_SITE -> StatusColor.BLUE
+                                    else -> StatusColor.YELLOW
+                                }
+                                updateRow(row.index, rt.status.labelFa, runtimeDetail(rt), col)
+                            },
+                            stopped = { stopFlag },
+                        )
+                        val rt = result.runtime
+                        val ticket = rt.ticketNumber
+                        val detail = runtimeDetail(rt)
+                        when {
+                            rt.status == ApplicantStatus.TICKET_RECEIVED || rt.status == ApplicantStatus.BOOKED -> {
+                                okLock.withLock { ok++ }
+                                anti.put(AntiDuplicateStore.Record(a.id, "SUCCESS", result.httpCode, ticket, detail))
+                                updateRow(row.index, "موفق", ticket ?: detail, StatusColor.GREEN)
+                                writeHtmlReport(row, "SUCCESS", result.responseBody, result.httpCode, ticket)
+                            }
+                            result.httpCode != null && result.httpCode in 200..299 && ticket.isNullOrBlank() -> {
+                                okLock.withLock { fail++ }
+                                anti.put(
+                                    AntiDuplicateStore.Record(
+                                        a.id, "UNKNOWN", result.httpCode, null,
+                                        "HTTP ${result.httpCode} بدون شماره تیکت | $detail",
+                                    ),
+                                )
+                                updateRow(
+                                    row.index,
+                                    "نامشخص",
+                                    "HTTP ${result.httpCode} بدون تیکت؛ ارسال مجدد خودکار نشد.",
+                                    StatusColor.YELLOW,
+                                )
+                                writeHtmlReport(row, "UNKNOWN", result.responseBody, result.httpCode, null)
+                            }
+                            else -> {
+                                okLock.withLock { fail++ }
+                                anti.put(AntiDuplicateStore.Record(a.id, "FAILED", result.httpCode, null, detail))
+                                updateRow(row.index, "ناموفق", detail, StatusColor.RED)
+                                writeHtmlReport(row, "FAILED", result.responseBody, result.httpCode, null)
+                            }
                         }
-                        updateRow(row.index, rt.status.labelFa, runtimeDetail(rt), col)
-                    },
-                    stopped = { stopFlag },
-                )
-                val rt = result.runtime
-                val ticket = rt.ticketNumber
-                val detail = runtimeDetail(rt)
-                when {
-                    rt.status == ApplicantStatus.TICKET_RECEIVED || rt.status == ApplicantStatus.BOOKED -> {
-                        ok++
-                        anti.put(AntiDuplicateStore.Record(a.id, "SUCCESS", result.httpCode, ticket, detail))
-                        updateRow(row.index, "موفق", ticket ?: detail, StatusColor.GREEN)
-                        writeHtmlReport(row, "SUCCESS", result.responseBody, result.httpCode, ticket)
-                    }
-                    result.httpCode != null && result.httpCode in 200..299 && ticket.isNullOrBlank() -> {
-                        fail++
-                        anti.put(
-                            AntiDuplicateStore.Record(
-                                a.id, "UNKNOWN", result.httpCode, null,
-                                "HTTP ${result.httpCode} بدون شماره تیکت | $detail",
-                            ),
-                        )
-                        updateRow(
-                            row.index,
-                            "نامشخص",
-                            "HTTP ${result.httpCode} دریافت شد اما شماره تیکت پیدا نشد؛ ارسال مجدد خودکار نشد.",
-                            StatusColor.YELLOW,
-                        )
-                        writeHtmlReport(row, "UNKNOWN", result.responseBody, result.httpCode, null)
-                    }
-                    else -> {
-                        fail++
-                        anti.put(AntiDuplicateStore.Record(a.id, "FAILED", result.httpCode, null, detail))
-                        updateRow(row.index, "ناموفق", detail, StatusColor.RED)
-                        writeHtmlReport(row, "FAILED", result.responseBody, result.httpCode, null)
+                    } catch (e: Exception) {
+                        okLock.withLock { fail++ }
+                        val msg = SecureSsl.describeSslError(e)
+                        anti.put(AntiDuplicateStore.Record(a.id, "FAILED", null, null, msg))
+                        updateRow(row.index, "خطا", msg, StatusColor.RED)
+                        writeHtmlReport(row, "FAILED", null, null, null, extra = msg)
                     }
                 }
-            } catch (e: Exception) {
-                fail++
-                val msg = SecureSsl.describeSslError(e)
-                anti.put(AntiDuplicateStore.Record(a.id, "FAILED", null, null, msg))
-                updateRow(row.index, "خطا", msg, StatusColor.RED)
-                writeHtmlReport(row, "FAILED", null, null, null, extra = msg)
             }
-
-            if (!stopFlag && prefs.gapSeconds > 0) delay(prefs.gapSeconds * 1000L)
+            jobs.awaitAll()
         }
 
         _state.update {
-            it.copy(running = false, summary = "پایان: موفق $ok، ناموفق $fail، ردشده/تکراری $skip")
+            it.copy(running = false, summary = "پایان هم‌زمان: موفق $ok، ناموفق $fail، ردشده/تکراری $skip")
         }
     }
 
