@@ -9,15 +9,13 @@ import com.appointmentbot.capmonster.model.SolveOutcome
 import com.appointmentbot.capmonster.model.TurnstileTask
 import com.appointmentbot.profiles.Profile
 import com.appointmentbot.profiles.ProfileRepository
-import com.appointmentbot.profiles.SITE_ID_IVSF_GSIA
 import com.appointmentbot.schedule.OutputStorage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.CookieJar
-import okhttp3.FormBody
 import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -37,10 +35,6 @@ data class EngineResult(
 /**
  * Headless HTTP automation for the appointment form.
  * No visible WebView — uses OkHttp session cookies + multipart POST.
- *
- * Limitation (honest): if the live site requires heavy client-side JS widgets
- * that cannot be reproduced over HTTP, those steps will be reported as UNKNOWN/ERROR.
- * CapMonster is used only when a sitekey is present in HTML responses.
  */
 class BackgroundFormEngine(
     private val context: Context,
@@ -76,6 +70,8 @@ class BackgroundFormEngine(
 
     companion object {
         const val FORM_URL = "https://ivsf.gsia.gov.af/appointment_form"
+        private val UA =
+            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
     }
 
     suspend fun prepareFormOnly(
@@ -93,9 +89,6 @@ class BackgroundFormEngine(
             rt = rt.withStatus(ApplicantStatus.ERROR_FORM, "تاریخ تولد نامعتبر؛ قالب لازم: yy/mm/dd")
             onStatus(rt)
             return@withContext rt
-        }
-        if (sharedTazkiraUri == null && values["document_tazkira"].isNullOrBlank()) {
-            // file may be optional until schedule; only warn for prepare
         }
         rt = rt.withStatus(ApplicantStatus.FORM_FILLED, "فیلدها آماده ارسال (بدون Submit)")
         onStatus(rt)
@@ -127,14 +120,9 @@ class BackgroundFormEngine(
         val mutable = values.toMutableMap()
         mutable["date_of_birth"] = dobSite
 
-        // GET form page for cookies / hidden fields
         rt = rt.withStatus(ApplicantStatus.WAITING_SITE, "دریافت صفحه فرم")
         onStatus(rt)
-        val getReq = Request.Builder()
-            .url(FORM_URL)
-            .header("User-Agent", UA)
-            .get()
-            .build()
+        val getReq = Request.Builder().url(FORM_URL).header("User-Agent", UA).get().build()
         val getResp = try {
             client.newCall(getReq).execute()
         } catch (e: Exception) {
@@ -151,7 +139,6 @@ class BackgroundFormEngine(
             return@withContext EngineResult(rt, getBody, getResp.header("Content-Type"), FORM_URL, getCode)
         }
 
-        // merge hidden inputs from HTML
         extractHiddenInputs(getBody).forEach { (k, v) ->
             if (!mutable.containsKey(k) || mutable[k].isNullOrBlank()) mutable[k] = v
         }
@@ -167,7 +154,7 @@ class BackgroundFormEngine(
         rt = rt.withStatus(ApplicantStatus.SUBMITTING, "ارسال multipart")
         onStatus(rt)
 
-        val postResult = postMultipart(mutable, sharedTazkiraUri, profile)
+        val postResult = postMultipart(mutable, sharedTazkiraUri)
         var body = postResult.body
         var code = postResult.code
         var finalUrl = postResult.url
@@ -177,7 +164,6 @@ class BackgroundFormEngine(
         rt = rt.withStatus(ApplicantStatus.WAITING_SITE, "پاسخ HTTP $code", code, finalUrl)
         onStatus(rt)
 
-        // CAPTCHA if sitekey in response
         val sitekey = extractSiteKey(body)
         if (sitekey != null && capMonster.settings.value.enabled && capMonster.hasApiKey()) {
             rt = rt.withStatus(ApplicantStatus.CAPTCHA_NEEDED, "sitekey یافت شد")
@@ -189,7 +175,7 @@ class BackgroundFormEngine(
             val isTurnstile = body.contains("turnstile", ignoreCase = true) ||
                 body.contains("challenges.cloudflare.com", ignoreCase = true)
             val task = if (isTurnstile) TurnstileTask(pageUrl, sitekey)
-            else RecaptchaV2Task(pageUrl, sitekey, invisible = body.contains("invisible", ignoreCase = true))
+            else RecaptchaV2Task(pageUrl, sitekey, isInvisible = body.contains("invisible", ignoreCase = true))
             val ctx = RequestContext(profile.id, "bg-${profile.id}-${System.currentTimeMillis()}")
             when (val out = capMonster.solve(ctx, task)) {
                 is SolveOutcome.Success -> {
@@ -200,12 +186,11 @@ class BackgroundFormEngine(
                     } else {
                         rt = rt.withStatus(ApplicantStatus.CAPTCHA_TOKEN_RECEIVED, "len=${token.length}")
                         onStatus(rt)
-                        // Resubmit with token via allowed form fields only
                         mutable["g-recaptcha-response"] = token
                         mutable["cf-turnstile-response"] = token
                         rt = rt.withStatus(ApplicantStatus.CAPTCHA_SUBMITTED, "ارسال مجدد با توکن")
                         onStatus(rt)
-                        val again = postMultipart(mutable, sharedTazkiraUri, profile)
+                        val again = postMultipart(mutable, sharedTazkiraUri)
                         body = again.body
                         code = again.code
                         finalUrl = again.url
@@ -213,7 +198,6 @@ class BackgroundFormEngine(
                         saveResponseHtml(profile, "03_after_captcha", body, code, ctype)
                         rt = rt.withStatus(ApplicantStatus.CAPTCHA_SITE_PENDING, "HTTP $code", code, finalUrl)
                         onStatus(rt)
-                        // Site acceptance is judged from response content only
                         if (looksLikeCaptchaReject(body)) {
                             rt = rt.withStatus(ApplicantStatus.CAPTCHA_SITE_REJECTED, "پاسخ سایت")
                             onStatus(rt)
@@ -230,7 +214,6 @@ class BackgroundFormEngine(
             }
         }
 
-        // Final classification from real response
         val ticket = extractTicket(body)
         rt = when {
             code != null && code >= 500 -> rt.withStatus(ApplicantStatus.ERROR_SERVER, "HTTP $code", code, finalUrl)
@@ -248,7 +231,6 @@ class BackgroundFormEngine(
                 rt.withStatus(ApplicantStatus.ERROR_NETWORK, "بدون پاسخ معتبر", code, finalUrl)
         }
         if (rt.status == ApplicantStatus.TICKET_RECEIVED || rt.status == ApplicantStatus.BOOKED) {
-            // mark success page if URL hints
             if (finalUrl?.contains("success", ignoreCase = true) == true) {
                 rt = rt.withStatus(ApplicantStatus.SUCCESS_PAGE, finalUrl ?: "", code, finalUrl)
                 rt = if (!ticket.isNullOrBlank())
@@ -261,8 +243,41 @@ class BackgroundFormEngine(
     }
 
     private fun buildFormValues(profile: Profile): Map<String, String> {
-        val base = profiles.profileFieldValues(profile).toMutableMap()
-        // force site date format
+        val profileKeyed = profiles.profileFieldValues(profile)
+        val base = linkedMapOf<String, String>()
+        val keyToHtml = mapOf(
+            "name" to "name",
+            "surname" to "surname",
+            "fathersName" to "fathers_name",
+            "grandfathersName" to "grandfathers_name",
+            "mothersName" to "mothers_name",
+            "dateOfBirth" to "date_of_birth",
+            "gender" to "gender",
+            "occupation" to "occupation",
+            "religion" to "religion",
+            "country" to "country",
+            "province" to "province",
+            "city" to "city",
+            "durationOfResidenceAbroad" to "duration_of_residence_abroad",
+            "lastReturnDateToAfghanistan" to "last_return_date_to_afghanistan",
+            "currentResidenced" to "current_residenced",
+            "numberOfChildren" to "Number_of_children",
+            "chNames" to "Ch_names",
+            "maritalStatus" to "marital_status",
+            "motherTongue" to "mother_tongue",
+            "thumbprint" to "thumbprint",
+            "phoneNumber" to "phone_number",
+            "emailAddress" to "email_address",
+            "postAddress" to "post_address",
+            "team" to "team",
+            "team2Detail" to "team2_detail",
+            "team3Detail" to "team3_detail",
+            "foreignDocumentNumber" to "foreign_document_number",
+        )
+        profileKeyed.forEach { (k, v) ->
+            val html = keyToHtml[k] ?: k
+            if (v.isNotBlank()) base[html] = v
+        }
         BirthDateFormat.toSiteFormat(base["date_of_birth"] ?: profile.dateOfBirth)?.let {
             base["date_of_birth"] = it
         }
@@ -274,14 +289,12 @@ class BackgroundFormEngine(
     private fun postMultipart(
         fields: Map<String, String>,
         tazkira: Uri?,
-        profile: Profile,
     ): PostResult {
         val mb = MultipartBody.Builder().setType(MultipartBody.FORM)
         fields.forEach { (k, v) ->
             if (k == "document_tazkira") return@forEach
             mb.addFormDataPart(k, v)
         }
-        // shared tazkira file
         if (tazkira != null) {
             try {
                 val bytes = context.contentResolver.openInputStream(tazkira)?.use { it.readBytes() }
@@ -295,7 +308,6 @@ class BackgroundFormEngine(
                     )
                 }
             } catch (_: Exception) {
-                // caller sees upload issues via response
             }
         }
         val req = Request.Builder()
@@ -325,9 +337,8 @@ class BackgroundFormEngine(
         if (body.isBlank()) return
         val isJson = contentType?.contains("json", true) == true || body.trimStart().startsWith("{")
         val name = if (isJson) "${stage}.json" else "${stage}.html"
-        // fire-and-forget style from IO thread — use runBlocking-free call via blocking save
         try {
-            kotlinx.coroutines.runBlocking {
+            runBlocking {
                 out.savePageSnapshot(profile.id, profile.displayName, name, body)
                 out.appendLogLine(
                     profile.id,
@@ -391,7 +402,4 @@ class BackgroundFormEngine(
         val b = body.lowercase()
         return b.contains("captcha") && (b.contains("invalid") || b.contains("failed") || b.contains("نادرست"))
     }
-
-    private val UA =
-        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 }
