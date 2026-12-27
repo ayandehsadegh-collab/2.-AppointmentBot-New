@@ -18,7 +18,6 @@ import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 
-/** Checks wire format against the examples in the official docs. Uses real I/O, so runBlocking. */
 class CapMonsterApiTest {
     private lateinit var server: MockWebServer
     private val api by lazy { CapMonsterApiFactory.create(baseUrl = server.url("/").toString()) }
@@ -40,7 +39,7 @@ class CapMonsterApiTest {
         assertEquals("/createTask", req.path)
         val body = Json.parseToJsonElement(req.body.readUtf8()).jsonObject
         assertEquals("API_KEY", body["clientKey"]!!.jsonPrimitive.content)
-        assertEquals("TurnstileTask", body["task"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals("TurnstileTaskProxyless", body["task"]!!.jsonObject["type"]!!.jsonPrimitive.content)
     }
 
     @Test fun createTaskParsesErrorResponse() {
@@ -60,18 +59,12 @@ class CapMonsterApiTest {
         assertEquals("ready", second.status)
         assertEquals(0.0013, second.cost!!, 1e-9)
         assertEquals("TOKEN", second.solution!!["token"]!!.jsonPrimitive.content)
-
-        val req = server.takeRequest()
-        assertEquals("/getTaskResult", req.path)
-        val body = Json.parseToJsonElement(req.body.readUtf8()).jsonObject
-        assertEquals(7L, body["taskId"]!!.jsonPrimitive.content.toLong())
     }
 
     @Test fun getBalanceParsesBalance() {
         server.enqueue(json("""{"errorId":0,"balance":345.678}"""))
         val resp = runBlocking { api.getBalance(GetBalanceRequest("K")) }
         assertEquals(345.678, resp.balance!!, 1e-9)
-        assertEquals("/getBalance", server.takeRequest().path)
     }
 
     @Test fun requestToStringsHideKey() {

@@ -52,12 +52,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun BrowserRoute(modifier: Modifier = Modifier) {
+fun BrowserRoute(
+    modifier: Modifier = Modifier,
+    vm: BrowserViewModel? = null,
+) {
     val context = LocalContext.current
-    val vm: BrowserViewModel = viewModel(factory = BrowserViewModel.factory(context))
-    val state by vm.uiState.collectAsState()
+    val browserVm = vm ?: viewModel(factory = BrowserViewModel.factory(context))
+    val state by browserVm.uiState.collectAsState()
 
-    LaunchedEffect(Unit) { vm.bootstrap() }
+    LaunchedEffect(Unit) { browserVm.bootstrap() }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var filePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
@@ -68,78 +71,63 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
         if (uri != null) cb?.onReceiveValue(arrayOf(uri)) else cb?.onReceiveValue(null)
     }
 
-    LaunchedEffect(state.shouldLoadUrl) {
-        val target = state.shouldLoadUrl ?: return@LaunchedEffect
-        webViewRef?.loadUrl(target)
-        vm.consumeLoadRequest()
-    }
-
     fun runJs(js: String, done: (String?) -> Unit) {
         val wv = webViewRef
         if (wv == null) {
             done(null)
             return
         }
-        wv.post {
-            wv.evaluateJavascript(js) { result -> done(result) }
-        }
+        wv.post { wv.evaluateJavascript(js) { result -> done(result) } }
+    }
+
+    // always keep jsRunner registered for Schedule Action
+    LaunchedEffect(webViewRef) {
+        browserVm.jsRunner = { js, done -> runJs(js, done) }
+    }
+
+    LaunchedEffect(state.shouldLoadUrl) {
+        val target = state.shouldLoadUrl ?: return@LaunchedEffect
+        webViewRef?.loadUrl(target)
+        browserVm.consumeLoadRequest()
     }
 
     Column(modifier.fillMaxSize()) {
         Column(
-            Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text("فرم نوبت IVSF", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-
-            val profileLine = when {
-                state.queue.isNotEmpty() ->
-                    "متقاضی ${state.queueIndex + 1}/${state.queue.size}: ${state.activeProfile?.displayName ?: "—"}"
-                state.activeProfile != null ->
-                    "فعال: ${state.activeProfile!!.displayName}"
-                else -> "پروفایل فعال نیست — ابتدا فعال‌سازی همه"
-            }
             Text(
-                profileLine,
+                when {
+                    state.queue.isNotEmpty() ->
+                        "متقاضی ${state.queueIndex + 1}/${state.queue.size}: ${state.activeProfile?.displayName ?: "—"} · snapshotها: ${state.snapshotCount}"
+                    state.activeProfile != null -> "فعال: ${state.activeProfile!!.displayName}"
+                    else -> "پروفایل فعال نیست"
+                },
                 style = MaterialTheme.typography.bodySmall,
-                color = if (state.activeProfile == null) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurface,
             )
 
             if (state.queue.isNotEmpty()) {
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     state.queue.forEachIndexed { i, p ->
                         FilterChip(
                             selected = i == state.queueIndex,
-                            onClick = { vm.switchToIndex(i, reloadForm = true) },
+                            onClick = { browserVm.switchToIndex(i, reloadForm = false) },
                             label = { Text("${i + 1}. ${p.displayName}") },
                             enabled = !state.batchRunning,
                         )
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = { vm.prevApplicant() },
-                        modifier = Modifier.weight(1f),
-                        enabled = !state.batchRunning && state.queueIndex > 0,
-                    ) { Text("قبلی") }
-                    OutlinedButton(
-                        onClick = { vm.nextApplicant() },
-                        modifier = Modifier.weight(1f),
-                        enabled = !state.batchRunning && state.queueIndex < state.queue.lastIndex,
-                    ) { Text("نفر بعد") }
+                    OutlinedButton(onClick = { browserVm.prevApplicant() }, modifier = Modifier.weight(1f), enabled = !state.batchRunning) { Text("قبلی") }
+                    OutlinedButton(onClick = { browserVm.nextApplicant() }, modifier = Modifier.weight(1f), enabled = !state.batchRunning) { Text("نفر بعد") }
                 }
             }
 
             OutlinedTextField(
                 value = state.url,
-                onValueChange = vm::setUrl,
+                onValueChange = browserVm::setUrl,
                 label = { Text("آدرس") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -147,41 +135,26 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = { vm.requestLoad() }, modifier = Modifier.weight(1f)) {
-                    Text("بارگذاری")
-                }
-                OutlinedButton(
-                    onClick = { vm.activateAllProfiles() },
-                    modifier = Modifier.weight(1f),
-                    enabled = !state.batchRunning,
-                ) { Text("فعال‌سازی همه") }
+                Button(onClick = { browserVm.requestLoad() }, modifier = Modifier.weight(1f)) { Text("بارگذاری") }
+                OutlinedButton(onClick = { browserVm.activateAllProfiles() }, modifier = Modifier.weight(1f)) { Text("فعال‌سازی همه") }
             }
-
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
-                    onClick = { vm.applyFill { js, done -> runJs(js, done) } },
+                    onClick = { browserVm.applyFill { js, done -> runJs(js, done) } },
                     modifier = Modifier.weight(1f),
                     enabled = state.activeProfile != null && !state.batchRunning,
                 ) { Text("پر کردن") }
                 Button(
-                    onClick = {
-                        vm.runBatchFill(
-                            onJs = { js, done -> runJs(js, done) },
-                            onNeedReload = { /* requestLoad already called in VM */ },
-                        )
-                    },
+                    onClick = { browserVm.runBatchFill { js, done -> runJs(js, done) } },
                     modifier = Modifier.weight(1f),
                     enabled = !state.batchRunning,
                 ) { Text(if (state.batchRunning) "…" else "پر همه") }
             }
-
             Button(
-                onClick = { vm.solveCaptchaOnPage { js, done -> runJs(js, done) } },
+                onClick = { browserVm.solveCaptchaOnPage { js, done -> runJs(js, done) } },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !state.captchaBusy && !state.batchRunning,
-            ) {
-                Text(if (state.captchaBusy) "در حال حل CAPTCHA…" else "حل CAPTCHA با CapMonster")
-            }
+                enabled = !state.captchaBusy,
+            ) { Text(if (state.captchaBusy) "حل CAPTCHA…" else "حل CAPTCHA با CapMonster") }
 
             state.message?.let {
                 Text(it, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
@@ -190,17 +163,10 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
             state.pageError?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
-            if (state.loading || state.captchaBusy) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
+            if (state.loading || state.captchaBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .background(Color.White),
-        ) {
+        Box(Modifier.fillMaxWidth().weight(1f).background(Color.White)) {
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
@@ -208,7 +174,6 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
-                        setBackgroundColor(android.graphics.Color.WHITE)
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
@@ -221,50 +186,28 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
                             loadWithOverviewMode = true
                             builtInZoomControls = true
                             displayZoomControls = false
-                            setSupportZoom(true)
-                            cacheMode = WebSettings.LOAD_DEFAULT
                             userAgentString =
-                                "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 " +
-                                    "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+                                "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
                         }
                         webViewClient = object : WebViewClient() {
-                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                vm.onPageStarted()
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) =
+                                browserVm.onPageStarted()
+                            override fun onPageFinished(view: WebView?, url: String?) =
+                                browserVm.onPageFinished(url)
+                            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                if (request?.isForMainFrame == true)
+                                    browserVm.onPageError("خطا: ${error?.description}")
                             }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                vm.onPageFinished(url)
-                            }
-
-                            override fun onReceivedError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                error: WebResourceError?,
-                            ) {
-                                if (request?.isForMainFrame == true) {
-                                    vm.onPageError("خطا: ${error?.description ?: "نامشخص"}")
-                                }
-                            }
-
                             @SuppressLint("WebViewClientOnReceivedSslError")
-                            override fun onReceivedSslError(
-                                view: WebView?,
-                                handler: SslErrorHandler?,
-                                error: SslError?,
-                            ) {
+                            override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
                                 val host = error?.url?.let { runCatching { Uri.parse(it).host }.getOrNull() }
-                                if (host != null && host.endsWith("gsia.gov.af")) {
-                                    handler?.proceed()
-                                } else {
+                                if (host != null && host.endsWith("gsia.gov.af")) handler?.proceed()
+                                else {
                                     handler?.cancel()
-                                    vm.onPageError("خطای SSL")
+                                    browserVm.onPageError("خطای SSL")
                                 }
                             }
-
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                            ): Boolean = false
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?) = false
                         }
                         webChromeClient = object : WebChromeClient() {
                             override fun onShowFileChooser(
@@ -280,48 +223,39 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
                                         filePathCallback?.onReceiveValue(arrayOf(Uri.parse(docUri)))
                                         filePathCallback = null
                                         return true
-                                    } catch (_: Exception) { }
+                                    } catch (_: Exception) {}
                                 }
-                                val types = fileChooserParams?.acceptTypes
-                                    ?.filter { it.isNotBlank() }
-                                    ?.toTypedArray()
+                                val types = fileChooserParams?.acceptTypes?.filter { it.isNotBlank() }?.toTypedArray()
                                     ?: arrayOf("image/*", "application/pdf")
                                 fileChooser.launch(if (types.isEmpty()) arrayOf("*/*") else types)
                                 return true
                             }
-
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                if (newProgress >= 100) vm.setLoading(false)
-                            }
                         }
                         webViewRef = this
+                        browserVm.jsRunner = { js, done -> runJs(js, done) }
                         loadUrl(DEFAULT_FORM_URL)
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
                 update = { wv ->
                     webViewRef = wv
-                    val pending = state.shouldLoadUrl
-                    if (pending != null) {
-                        wv.loadUrl(pending)
-                        vm.consumeLoadRequest()
+                    browserVm.jsRunner = { js, done -> runJs(js, done) }
+                    state.shouldLoadUrl?.let {
+                        wv.loadUrl(it)
+                        browserVm.consumeLoadRequest()
                     }
                 },
             )
-
             if (state.pageError != null && !state.loading) {
-                Column(
-                    Modifier.align(Alignment.Center).padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
+                Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(state.pageError!!, color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = { vm.requestLoad(DEFAULT_FORM_URL) }) { Text("تلاش مجدد") }
+                    TextButton(onClick = { browserVm.requestLoad(DEFAULT_FORM_URL) }) { Text("تلاش مجدد") }
                 }
             }
         }
 
         Text(
-            "۱) فعال‌سازی همه  ۲) پر کردن  ۳) Submit در سایت  ۴) حل CAPTCHA با CapMonster  ۵) نفر بعد",
+            "جابه‌جایی متقاضی فرم را پاک نمی‌کند. زمان‌بندی Submit از تب زمان‌بندی.",
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
@@ -329,10 +263,7 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                destroy()
-            }
+            webViewRef?.apply { stopLoading(); destroy() }
             webViewRef = null
         }
     }
