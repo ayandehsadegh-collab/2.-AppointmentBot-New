@@ -7,6 +7,7 @@ import com.appointmentbot.capmonster.model.RecaptchaV2Task
 import com.appointmentbot.capmonster.model.RequestContext
 import com.appointmentbot.capmonster.model.SolveOutcome
 import com.appointmentbot.capmonster.model.TurnstileTask
+import com.appointmentbot.network.SecureSsl
 import com.appointmentbot.profiles.Profile
 import com.appointmentbot.profiles.ProfileRepository
 import com.appointmentbot.schedule.OutputStorage
@@ -18,11 +19,9 @@ import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 
 data class EngineResult(
     val runtime: ApplicantRuntime,
@@ -34,7 +33,7 @@ data class EngineResult(
 
 /**
  * Headless HTTP automation for the appointment form.
- * No visible WebView — uses OkHttp session cookies + multipart POST.
+ * HTTPS via SecureSsl (system trust + AIA intermediate repair; no TrustAll).
  */
 class BackgroundFormEngine(
     private val context: Context,
@@ -44,12 +43,7 @@ class BackgroundFormEngine(
 ) {
     private val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(45, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(90, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
+    private val client = SecureSsl.okHttpBuilder()
         .cookieJar(object : CookieJar {
             override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
                 val key = url.host
@@ -82,7 +76,6 @@ class BackgroundFormEngine(
         var rt = ApplicantRuntime(profile.id, profile.displayName)
             .withStatus(ApplicantStatus.FILLING_FORM, "آماده‌سازی فیلدها")
         onStatus(rt)
-
         val values = buildFormValues(profile)
         val dob = values["date_of_birth"]
         if (dob.isNullOrBlank() || BirthDateFormat.toSiteFormat(dob) == null) {
@@ -122,11 +115,17 @@ class BackgroundFormEngine(
 
         rt = rt.withStatus(ApplicantStatus.WAITING_SITE, "دریافت صفحه فرم")
         onStatus(rt)
-        val getReq = Request.Builder().url(FORM_URL).header("User-Agent", UA).get().build()
+        val getReq = Request.Builder()
+            .url(FORM_URL)
+            .header("User-Agent", UA)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "fa-AF,fa;q=0.9,en;q=0.8")
+            .get()
+            .build()
         val getResp = try {
             client.newCall(getReq).execute()
         } catch (e: Exception) {
-            rt = rt.withStatus(ApplicantStatus.ERROR_NETWORK, e.message ?: "GET failed")
+            rt = rt.withStatus(ApplicantStatus.ERROR_NETWORK, SecureSsl.describeSslError(e))
             onStatus(rt)
             return@withContext EngineResult(rt, null, null, null, null)
         }
@@ -154,7 +153,13 @@ class BackgroundFormEngine(
         rt = rt.withStatus(ApplicantStatus.SUBMITTING, "ارسال multipart")
         onStatus(rt)
 
-        val postResult = postMultipart(mutable, sharedTazkiraUri)
+        val postResult = try {
+            postMultipart(mutable, sharedTazkiraUri)
+        } catch (e: Exception) {
+            rt = rt.withStatus(ApplicantStatus.ERROR_NETWORK, SecureSsl.describeSslError(e))
+            onStatus(rt)
+            return@withContext EngineResult(rt, null, null, null, null)
+        }
         var body = postResult.body
         var code = postResult.code
         var finalUrl = postResult.url
@@ -190,19 +195,24 @@ class BackgroundFormEngine(
                         mutable["cf-turnstile-response"] = token
                         rt = rt.withStatus(ApplicantStatus.CAPTCHA_SUBMITTED, "ارسال مجدد با توکن")
                         onStatus(rt)
-                        val again = postMultipart(mutable, sharedTazkiraUri)
-                        body = again.body
-                        code = again.code
-                        finalUrl = again.url
-                        ctype = again.contentType
-                        saveResponseHtml(profile, "03_after_captcha", body, code, ctype)
-                        rt = rt.withStatus(ApplicantStatus.CAPTCHA_SITE_PENDING, "HTTP $code", code, finalUrl)
-                        onStatus(rt)
-                        if (looksLikeCaptchaReject(body)) {
-                            rt = rt.withStatus(ApplicantStatus.CAPTCHA_SITE_REJECTED, "پاسخ سایت")
+                        try {
+                            val again = postMultipart(mutable, sharedTazkiraUri)
+                            body = again.body
+                            code = again.code
+                            finalUrl = again.url
+                            ctype = again.contentType
+                            saveResponseHtml(profile, "03_after_captcha", body, code, ctype)
+                            rt = rt.withStatus(ApplicantStatus.CAPTCHA_SITE_PENDING, "HTTP $code", code, finalUrl)
                             onStatus(rt)
-                        } else if (looksLikeSuccess(body, finalUrl)) {
-                            rt = rt.withStatus(ApplicantStatus.CAPTCHA_SITE_OK)
+                            if (looksLikeCaptchaReject(body)) {
+                                rt = rt.withStatus(ApplicantStatus.CAPTCHA_SITE_REJECTED, "پاسخ سایت")
+                                onStatus(rt)
+                            } else if (looksLikeSuccess(body, finalUrl)) {
+                                rt = rt.withStatus(ApplicantStatus.CAPTCHA_SITE_OK)
+                                onStatus(rt)
+                            }
+                        } catch (e: Exception) {
+                            rt = rt.withStatus(ApplicantStatus.ERROR_NETWORK, SecureSsl.describeSslError(e))
                             onStatus(rt)
                         }
                     }
@@ -314,6 +324,8 @@ class BackgroundFormEngine(
             .url(FORM_URL)
             .header("User-Agent", UA)
             .header("Referer", FORM_URL)
+            .header("Origin", "https://ivsf.gsia.gov.af")
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .post(mb.build())
             .build()
         client.newCall(req).execute().use { resp ->
