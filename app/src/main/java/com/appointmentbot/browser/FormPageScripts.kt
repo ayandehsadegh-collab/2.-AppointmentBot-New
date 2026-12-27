@@ -3,7 +3,6 @@ package com.appointmentbot.browser
 /** JS for form snapshot/restore and submit click without full page reload. */
 object FormPageScripts {
 
-    /** Dump all named inputs/selects/textareas as JSON object {name: value}. */
     val SNAPSHOT = """
     (function(){
       var data = {};
@@ -28,7 +27,6 @@ object FormPageScripts {
     """.trimIndent()
 
     fun restore(jsonObjectLiteral: String): String {
-        // jsonObjectLiteral is already a JSON object string
         val escaped = jsonObjectLiteral
             .replace("\\", "\\\\")
             .replace("'", "\\'")
@@ -41,37 +39,41 @@ object FormPageScripts {
             var val = data[name];
             if (val === null || val === undefined) return;
             if (typeof val === 'string' && val.indexOf('__file__:') === 0) return;
-            var els = document.querySelectorAll('[name="'+name+'"], #'+CSS.escape(name));
-            if (!els.length) return;
-            els.forEach(function(el){
+            var els = document.getElementsByName(name);
+            if (!els.length) {
+              var byId = document.getElementById(name);
+              if (byId) els = [byId];
+            }
+            if (!els || !els.length) return;
+            for (var i = 0; i < els.length; i++) {
+              var el = els[i];
               try {
                 if (el.tagName === 'SELECT') {
                   el.value = val;
-                  for (var i=0;i<el.options.length;i++){
-                    if (el.options[i].value===val || el.options[i].text===val){ el.selectedIndex=i; break; }
+                  for (var j=0;j<el.options.length;j++){
+                    if (el.options[j].value===val || el.options[j].text===val){ el.selectedIndex=j; break; }
                   }
                   el.dispatchEvent(new Event('change',{bubbles:true}));
-                  return;
+                  continue;
                 }
                 if (el.type === 'checkbox' || el.type === 'radio') {
                   el.checked = (el.value === val || val === 'on');
                   el.dispatchEvent(new Event('change',{bubbles:true}));
-                  return;
+                  continue;
                 }
-                if (el.type === 'file') return;
+                if (el.type === 'file') continue;
                 el.focus();
                 el.value = val;
                 el.dispatchEvent(new Event('input',{bubbles:true}));
                 el.dispatchEvent(new Event('change',{bubbles:true}));
               } catch(e){}
-            });
+            }
           });
           return 'restored:' + Object.keys(data).length;
         })();
         """.trimIndent()
     }
 
-    /** Click the main submit button on the appointment form. */
     val CLICK_SUBMIT = """
     (function(){
       var btn = document.querySelector('button[type="submit"], input[type="submit"], button.submit, #submit, [name="submit"]');
