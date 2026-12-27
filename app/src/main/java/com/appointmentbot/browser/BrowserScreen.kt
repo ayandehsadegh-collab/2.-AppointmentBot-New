@@ -80,7 +80,6 @@ fun BrowserRoute(
         wv.post { wv.evaluateJavascript(js) { result -> done(result) } }
     }
 
-    // always keep jsRunner registered for Schedule Action
     LaunchedEffect(webViewRef) {
         browserVm.jsRunner = { js, done -> runJs(js, done) }
     }
@@ -151,10 +150,27 @@ fun BrowserRoute(
                 ) { Text(if (state.batchRunning) "…" else "پر همه") }
             }
             Button(
+                onClick = { browserVm.submitThenSolveCaptcha({ js, done -> runJs(js, done) }, clickSubmitFirst = true) },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !state.captchaBusy && !state.batchRunning,
+            ) { Text(if (state.captchaBusy) "چرخه CAPTCHA…" else "Submit + حل CAPTCHA") }
+            OutlinedButton(
                 onClick = { browserVm.solveCaptchaOnPage { js, done -> runJs(js, done) } },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !state.captchaBusy,
-            ) { Text(if (state.captchaBusy) "حل CAPTCHA…" else "حل CAPTCHA با CapMonster") }
+                enabled = !state.captchaBusy && !state.batchRunning,
+            ) { Text("فقط حل CAPTCHA (بدون Submit)") }
+
+            if (state.captchaStatus != CaptchaFlowStatus.IDLE) {
+                Text(
+                    "وضعیت: ${state.captchaStatus.name}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+                state.captchaDetail?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall)
+                }
+            }
 
             state.message?.let {
                 Text(it, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
@@ -255,7 +271,7 @@ fun BrowserRoute(
         }
 
         Text(
-            "جابه‌جایی متقاضی فرم را پاک نمی‌کند. زمان‌بندی Submit از تب زمان‌بندی.",
+            "CAPTCHA بعد از Submit ظاهر می‌شود. از «Submit + حل CAPTCHA» استفاده کنید.",
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
