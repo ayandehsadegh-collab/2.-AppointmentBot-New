@@ -9,19 +9,26 @@ android {
     namespace = "com.appointmentbot"
     compileSdk = 34
     defaultConfig {
-        // Brand-new id: avoids ALL previous signature/package conflicts on the phone
         applicationId = "com.appointmentbot.app"
         minSdk = 26
         targetSdk = 33
-        versionCode = 60
-        versionName = "1.0.0"
+        versionCode = 61
+        versionName = "1.0.1"
     }
     buildTypes {
         getByName("debug") {
             isDebuggable = true
             isMinifyEnabled = false
             isShrinkResources = false
-            // AGP default debug keystore (created on CI under ~/.android/debug.keystore)
+        }
+        // Installable build for phones (same code, signed with debug keystore, NOT testOnly)
+        create("installable") {
+            initWith(getByName("debug"))
+            matchingFallbacks += listOf("debug")
+            isDebuggable = false
+            isMinifyEnabled = false
+            isShrinkResources = false
+            versionNameSuffix = "-install"
         }
     }
     buildFeatures { compose = true }
@@ -43,6 +50,7 @@ android {
     testOptions { unitTests.isReturnDefaultValues = true }
 }
 
+// Default assembleDebug still runs unit tests
 tasks.matching { it.name == "assembleDebug" }.configureEach { dependsOn("testDebugUnitTest") }
 
 dependencies {
@@ -64,6 +72,7 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
     ksp("androidx.room:room-compiler:2.6.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
+    "installableImplementation"("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

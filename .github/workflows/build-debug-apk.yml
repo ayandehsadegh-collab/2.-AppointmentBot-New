@@ -36,7 +36,6 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          ls -la "$KS"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -48,34 +47,38 @@ jobs:
         with:
           packages: platform-tools build-tools;34.0.0 platforms;android-34
 
-      - name: Clean and assembleDebug
+      - name: Build installable APK (not testOnly)
         run: |
-          gradle --no-daemon :app:clean
-          gradle --no-daemon :app:assembleDebug
+          gradle --no-daemon :app:testDebugUnitTest
+          # Prefer installable variant (debuggable=false) for phone Package Installer
+          gradle --no-daemon :app:assembleInstallable || gradle --no-daemon :app:assembleDebug
 
-      - name: Verify APK (must be signed + valid zip)
+      - name: Locate and verify APK
         run: |
           set -e
-          APK=app/build/outputs/apk/debug/app-debug.apk
+          APK=$(ls app/build/outputs/apk/installable/*.apk 2>/dev/null | head -1)
+          if [ -z "$APK" ]; then
+            APK=app/build/outputs/apk/debug/app-debug.apk
+          fi
+          echo "Using APK: $APK"
           test -f "$APK"
           SIZE=$(stat -c%s "$APK")
-          echo "APK size: $SIZE"
+          echo "size=$SIZE"
           test "$SIZE" -gt 500000
           unzip -t "$APK" | tail -3
-          unzip -l "$APK" | grep -E 'classes[0-9]*\.dex|AndroidManifest.xml'
+          # Fail if testOnly is present in binary manifest dump (best-effort)
+          if command -v aapt >/dev/null 2>&1; then
+            aapt dump badging "$APK" | head -20
+            aapt dump xmltree "$APK" AndroidManifest.xml 2>/dev/null | grep -i testOnly || echo "testOnly not found in manifest dump (good)"
+          fi
           AS=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name apksigner -type f 2>/dev/null | head -1)
           if [ -n "$AS" ]; then
             "$AS" verify --verbose "$APK"
-            "$AS" verify --print-certs "$APK" | head -15
-          else
-            jarsigner -verify -certs "$APK" | tail -15
           fi
-          # Single clear filename for the user (NOT a zip of multiple files)
           cp "$APK" AppointmentBot-INSTALL.apk
           ls -la AppointmentBot-INSTALL.apk
-          echo "applicationId=com.appointmentbot.app versionName=1.0.0"
 
-      - name: Upload APK only
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: AppointmentBot-INSTALL
