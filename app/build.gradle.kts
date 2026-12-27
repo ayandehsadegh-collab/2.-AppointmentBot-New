@@ -13,8 +13,8 @@ android {
         applicationId = "com.appointmentbot.ivsf2026"
         minSdk = 26
         targetSdk = 33
-        versionCode = 80
-        versionName = "1.1.0"
+        versionCode = 81
+        versionName = "1.1.1"
     }
 
     signingConfigs {
