@@ -16,6 +16,8 @@ import com.appointmentbot.profiles.Profile
 import com.appointmentbot.profiles.ProfileRepository
 import com.appointmentbot.profiles.ProfilesGraph
 import com.appointmentbot.profiles.SITE_ID_IVSF_GSIA
+import com.appointmentbot.schedule.ActionLogEntry
+import com.appointmentbot.schedule.SubmitExecutor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -27,6 +29,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 const val DEFAULT_FORM_URL = "https://ivsf.gsia.gov.af/appointment_form"
 
@@ -42,12 +45,14 @@ data class BrowserUiState(
     val shouldLoadUrl: String? = null,
     val batchRunning: Boolean = false,
     val captchaBusy: Boolean = false,
+    val snapshotCount: Int = 0,
 )
 
 class BrowserViewModel(
     private val repo: ProfileRepository,
     private val capMonster: CapMonsterRepository,
-) : ViewModel() {
+) : ViewModel(), SubmitExecutor {
+
     private val url = MutableStateFlow(DEFAULT_FORM_URL)
     private val activeProfile = MutableStateFlow<Profile?>(null)
     private val queue = MutableStateFlow<List<Profile>>(emptyList())
@@ -59,14 +64,21 @@ class BrowserViewModel(
     private val shouldLoadUrl = MutableStateFlow<String?>(DEFAULT_FORM_URL)
     private val batchRunning = MutableStateFlow(false)
     private val captchaBusy = MutableStateFlow(false)
+    private val snapshotCount = MutableStateFlow(0)
+
+    /** profileId → JSON snapshot of form fields */
+    private val formSnapshots = ConcurrentHashMap<String, String>()
 
     private var hideMessageJob: Job? = null
     private var pageReady = CompletableDeferred<Unit>().also { it.complete(Unit) }
 
+    /** Set by BrowserScreen so VM can run JS. */
+    @Volatile var jsRunner: ((String, (String?) -> Unit) -> Unit)? = null
+
     private val core = combine(url, activeProfile, queue) { u, p, q -> Triple(u, p, q) }
     private val flags = combine(loading, message, pageError) { l, m, e -> Triple(l, m, e) }
     private val extra = combine(tazkiraUri, shouldLoadUrl, queueIndex) { t, s, i -> Triple(t, s, i) }
-    private val batch = combine(batchRunning, captchaBusy) { b, c -> b to c }
+    private val batch = combine(batchRunning, captchaBusy, snapshotCount) { b, c, n -> Triple(b, c, n) }
 
     val uiState: StateFlow<BrowserUiState> = combine(core, flags, extra, batch) { c, f, e, b ->
         BrowserUiState(
@@ -81,13 +93,13 @@ class BrowserViewModel(
             queueIndex = e.third,
             batchRunning = b.first,
             captchaBusy = b.second,
+            snapshotCount = b.third,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BrowserUiState())
 
     fun bootstrap() {
         viewModelScope.launch {
             repo.ensureDefaultSiteMapping()
-            // دامنهٔ رسمی فرم را برای CapMonster مجاز کن تا حل CAPTCHA گیر نکند
             capMonster.authorizeHost("ivsf.gsia.gov.af")
             capMonster.authorizeHost("gsia.gov.af")
             refreshQueueAndActive()
@@ -102,13 +114,11 @@ class BrowserViewModel(
         val u = (target ?: url.value).trim().ifBlank { DEFAULT_FORM_URL }
         url.value = u
         pageError.value = null
-        // صفحه هنوز آماده نیست تا onPageFinished
         pageReady = CompletableDeferred()
         shouldLoadUrl.value = u
     }
 
     fun consumeLoadRequest() { shouldLoadUrl.value = null }
-
     fun setLoading(v: Boolean) { loading.value = v }
 
     fun onPageStarted() {
@@ -121,6 +131,13 @@ class BrowserViewModel(
         loading.value = false
         if (!pageUrl.isNullOrBlank() && pageUrl != "about:blank") url.value = pageUrl
         if (!pageReady.isCompleted) pageReady.complete(Unit)
+        // restore active applicant form if we have a snapshot
+        viewModelScope.launch {
+            delay(300)
+            val id = activeProfile.value?.id ?: return@launch
+            val snap = formSnapshots[id] ?: return@launch
+            runJs(FormPageScripts.restore(snap))
+        }
     }
 
     fun onPageError(err: String?) {
@@ -131,7 +148,7 @@ class BrowserViewModel(
 
     private suspend fun awaitPage(timeoutMs: Long = 12_000) {
         withTimeoutOrNull(timeoutMs) { pageReady.await() }
-        delay(400) // کمی برای رندر ویجت CAPTCHA/فرم
+        delay(300)
     }
 
     fun refreshQueueAndActive() {
@@ -139,10 +156,7 @@ class BrowserViewModel(
             val ids = repo.queueIds.value
             val all = if (ids.isEmpty()) emptyList() else ids.mapNotNull { repo.getFull(it) }
             queue.value = all
-            val idx = when {
-                all.isEmpty() -> 0
-                else -> queueIndex.value.coerceIn(0, all.lastIndex)
-            }
+            val idx = if (all.isEmpty()) 0 else queueIndex.value.coerceIn(0, all.lastIndex)
             queueIndex.value = idx
             val currentId = repo.activeId.value
             val p = when {
@@ -153,11 +167,8 @@ class BrowserViewModel(
             activeProfile.value = p
             if (p != null) {
                 if (repo.activeId.value != p.id) repo.setActive(p.id)
-                val docs = repo.listDocuments(p.id)
-                tazkiraUri.value = docs.firstOrNull { it.type == DOC_TAZKIRA }?.uriOrPath
-            } else {
-                tazkiraUri.value = null
-            }
+                tazkiraUri.value = repo.listDocuments(p.id).firstOrNull { it.type == DOC_TAZKIRA }?.uriOrPath
+            } else tazkiraUri.value = null
         }
     }
 
@@ -167,35 +178,65 @@ class BrowserViewModel(
             repo.setQueue(all.map { it.id })
             queueIndex.value = 0
             refreshQueueAndActive()
-            // نفر اول + فرم تمیز
-            if (all.isNotEmpty()) {
-                switchToIndex(0, reloadForm = true)
-            }
-            flashMessage("همه فعال: ${all.size} نفر")
+            if (all.isNotEmpty()) switchToIndex(0, reloadForm = false)
+            flashMessage("همه فعال: ${all.size} نفر — فرم‌ها جداگانه ذخیره می‌شوند")
         }
     }
 
-    /** جابه‌جایی صحیح: پروفایل + مدرک + بارگذاری مجدد فرم خالی */
-    fun switchToIndex(index: Int, reloadForm: Boolean = true) {
+    /**
+     * جابه‌جایی بدون از دست رفتن داده:
+     * 1) snapshot فرم فعلی
+     * 2) تعویض پروفایل
+     * 3) restore snapshot نفر بعد (بدون reload مگر لازم باشد)
+     */
+    fun switchToIndex(index: Int, reloadForm: Boolean = false) {
         viewModelScope.launch {
-            val q = queue.value
-            if (q.isEmpty()) {
+            val list = queue.value.ifEmpty {
                 refreshQueueAndActive()
+                queue.value
             }
-            val list = queue.value
             if (index !in list.indices) {
                 flashMessage("متقاضی در صف نیست")
                 return@launch
+            }
+            // ذخیره فرم فعلی
+            activeProfile.value?.id?.let { curId ->
+                val snap = runJs(FormPageScripts.SNAPSHOT)
+                if (!snap.isNullOrBlank() && snap != "null" && snap != "{}") {
+                    val cleaned = unwrapJsString(snap)
+                    if (cleaned.startsWith("{")) {
+                        formSnapshots[curId] = cleaned
+                        snapshotCount.value = formSnapshots.size
+                    }
+                }
             }
             queueIndex.value = index
             val p = list[index]
             repo.setActive(p.id)
             activeProfile.value = p
-            val docs = repo.listDocuments(p.id)
-            tazkiraUri.value = docs.firstOrNull { it.type == DOC_TAZKIRA }?.uriOrPath
+            tazkiraUri.value = repo.listDocuments(p.id).firstOrNull { it.type == DOC_TAZKIRA }?.uriOrPath
+
             if (reloadForm) {
                 requestLoad(DEFAULT_FORM_URL)
-                flashMessage("متقاضی ${index + 1}/${list.size}: ${p.displayName}")
+                awaitPage()
+            }
+            val existing = formSnapshots[p.id]
+            if (existing != null) {
+                val r = runJs(FormPageScripts.restore(existing))
+                flashMessage("متقاضی ${index + 1}: ${p.displayName} · فرم بازیابی شد")
+            } else {
+                // پر کردن از پروفایل ذخیره‌شده
+                val plan = preparePlanFor(p)
+                if (plan.okCount > 0) {
+                    runJs(FormFillPlanner.buildFillJavaScript(plan))
+                    delay(200)
+                    val snap = unwrapJsString(runJs(FormPageScripts.SNAPSHOT) ?: "{}")
+                    if (snap.startsWith("{")) {
+                        formSnapshots[p.id] = snap
+                        snapshotCount.value = formSnapshots.size
+                    }
+                }
+                flashMessage("متقاضی ${index + 1}: ${p.displayName}")
             }
         }
     }
@@ -206,7 +247,7 @@ class BrowserViewModel(
             flashMessage("آخرین متقاضی")
             return
         }
-        switchToIndex(next, reloadForm = true)
+        switchToIndex(next, reloadForm = false)
     }
 
     fun prevApplicant() {
@@ -215,7 +256,7 @@ class BrowserViewModel(
             flashMessage("اولین متقاضی")
             return
         }
-        switchToIndex(prev, reloadForm = true)
+        switchToIndex(prev, reloadForm = false)
     }
 
     suspend fun preparePlanFor(profile: Profile): FillPlan {
@@ -228,9 +269,9 @@ class BrowserViewModel(
     }
 
     fun applyFill(onJs: (String, (String?) -> Unit) -> Unit) {
+        jsRunner = onJs
         viewModelScope.launch {
-            val p = activeProfile.value
-            if (p == null) {
+            val p = activeProfile.value ?: run {
                 flashMessage("پروفایل فعال نیست")
                 return@launch
             }
@@ -240,17 +281,18 @@ class BrowserViewModel(
                 flashMessage("فیلدی برای پر کردن نبود")
                 return@launch
             }
-            val js = FormFillPlanner.buildFillJavaScript(plan)
-            onJs(js) {
-                viewModelScope.launch { flashMessage("OK · ${p.displayName}") }
+            val result = runJs(FormFillPlanner.buildFillJavaScript(plan))
+            val snap = unwrapJsString(runJs(FormPageScripts.SNAPSHOT) ?: "{}")
+            if (snap.startsWith("{")) {
+                formSnapshots[p.id] = snap
+                snapshotCount.value = formSnapshots.size
             }
+            flashMessage("OK · ${p.displayName} · ذخیره شد")
         }
     }
 
-    fun runBatchFill(
-        onJs: (String, (String?) -> Unit) -> Unit,
-        onNeedReload: () -> Unit,
-    ) {
+    fun runBatchFill(onJs: (String, (String?) -> Unit) -> Unit) {
+        jsRunner = onJs
         if (batchRunning.value) return
         viewModelScope.launch {
             refreshQueueAndActive()
@@ -268,139 +310,180 @@ class BrowserViewModel(
             batchRunning.value = true
             try {
                 for (i in q.indices) {
-                    // جابه‌جایی کامل + فرم تازه
-                    queueIndex.value = i
+                    // بدون reload کامل — فقط snapshot/restore/fill
+                    switchToIndexBlocking(i, q)
                     val p = q[i]
-                    repo.setActive(p.id)
-                    activeProfile.value = p
-                    val docs = repo.listDocuments(p.id)
-                    tazkiraUri.value = docs.firstOrNull { it.type == DOC_TAZKIRA }?.uriOrPath
-
-                    requestLoad(DEFAULT_FORM_URL)
-                    onNeedReload()
-                    awaitPage(15_000)
-
                     val plan = preparePlanFor(p)
-                    if (plan.okCount == 0) {
-                        flashMessage("رد شد: ${p.displayName}")
-                        delay(500)
-                        continue
+                    if (plan.okCount > 0) {
+                        runJs(FormFillPlanner.buildFillJavaScript(plan))
                     }
-                    val js = FormFillPlanner.buildFillJavaScript(plan)
-                    var done = false
-                    onJs(js) { done = true }
-                    var wait = 0
-                    while (!done && wait < 50) {
-                        delay(40)
-                        wait++
-                    }
+                    val snap = unwrapJsString(runJs(FormPageScripts.SNAPSHOT) ?: "{}")
+                    if (snap.startsWith("{")) formSnapshots[p.id] = snap
+                    snapshotCount.value = formSnapshots.size
                     flashMessage("OK · ${i + 1}/${q.size} · ${p.displayName}")
-                    delay(800)
+                    delay(400)
                 }
-                flashMessage("پر کردن تمام شد · ${q.size} نفر — Submit و CAPTCHA را بزنید")
+                flashMessage("پر کردن همه تمام شد · snapshotها ذخیره شدند")
             } finally {
                 batchRunning.value = false
             }
         }
     }
 
-    /**
-     * تشخیص CAPTCHA روی صفحه، حل با CapMonster، تزریق توکن.
-     * [onJs] اسکریپت را اجرا می‌کند و نتیجهٔ رشته‌ای برمی‌گرداند.
-     */
+    private suspend fun switchToIndexBlocking(index: Int, list: List<Profile>) {
+        activeProfile.value?.id?.let { curId ->
+            val snap = unwrapJsString(runJs(FormPageScripts.SNAPSHOT) ?: "")
+            if (snap.startsWith("{")) formSnapshots[curId] = snap
+        }
+        queueIndex.value = index
+        val p = list[index]
+        repo.setActive(p.id)
+        activeProfile.value = p
+        tazkiraUri.value = repo.listDocuments(p.id).firstOrNull { it.type == DOC_TAZKIRA }?.uriOrPath
+        formSnapshots[p.id]?.let { runJs(FormPageScripts.restore(it)) }
+    }
+
     fun solveCaptchaOnPage(onJs: (String, (String?) -> Unit) -> Unit) {
+        jsRunner = onJs
         if (captchaBusy.value) return
         viewModelScope.launch {
-            val p = activeProfile.value
-            if (p == null) {
+            val p = activeProfile.value ?: run {
                 flashMessage("پروفایل فعال نیست")
                 return@launch
             }
             if (!capMonster.settings.value.enabled) {
-                flashMessage("CapMonster خاموش است — از تنظیمات روشن کنید")
+                flashMessage("CapMonster خاموش است")
                 return@launch
             }
             if (!capMonster.hasApiKey()) {
-                flashMessage("کلید API کپ‌مانستر تنظیم نشده")
+                flashMessage("کلید API تنظیم نشده")
                 return@launch
             }
             captchaBusy.value = true
-            flashMessage("در حال تشخیص CAPTCHA…")
             try {
                 capMonster.authorizeHost("ivsf.gsia.gov.af")
-                val detectRaw = runJs(onJs, CaptchaPageScripts.DETECT)
+                val detectRaw = runJs(CaptchaPageScripts.DETECT)
                 val detect = parseDetect(detectRaw)
-                val sitekey = detect.sitekey
-                val type = detect.type
-                if (sitekey.isNullOrBlank()) {
-                    flashMessage("کلید CAPTCHA روی صفحه پیدا نشد — صفحه را بعد از Submit باز کنید")
+                if (detect.sitekey.isNullOrBlank()) {
+                    flashMessage("کلید CAPTCHA پیدا نشد")
                     return@launch
                 }
                 val pageUrl = detect.url?.takeIf { it.startsWith("http") } ?: url.value.ifBlank { DEFAULT_FORM_URL }
-                flashMessage("حل با CapMonster ($type)…")
-                val task = when (type) {
-                    "turnstile" -> TurnstileTask(websiteUrl = pageUrl, websiteKey = sitekey)
-                    else -> RecaptchaV2Task(
-                        websiteUrl = pageUrl,
-                        websiteKey = sitekey,
-                        isInvisible = detect.invisible,
-                    )
+                flashMessage("حل CapMonster…")
+                val task = when (detect.type) {
+                    "turnstile" -> TurnstileTask(pageUrl, detect.sitekey)
+                    else -> RecaptchaV2Task(pageUrl, detect.sitekey, detect.invisible)
                 }
-                val ctx = RequestContext(
-                    profileId = p.id,
-                    appointmentRequestId = "form-${p.id}-${System.currentTimeMillis()}",
-                )
+                val ctx = RequestContext(p.id, "form-${p.id}-${System.currentTimeMillis()}")
                 when (val out = capMonster.solve(ctx, task)) {
                     is SolveOutcome.Success -> {
                         val token = out.token
                         if (token.isNullOrBlank()) {
-                            flashMessage("توکن خالی از CapMonster")
+                            flashMessage("توکن خالی")
                             return@launch
                         }
-                        val injectType = type ?: "recaptcha"
-                        runJs(onJs, CaptchaPageScripts.injectToken(injectType, token))
+                        runJs(CaptchaPageScripts.injectToken(detect.type ?: "recaptcha", token))
                         flashMessage("OK · CAPTCHA حل شد")
                     }
-                    is SolveOutcome.Failure -> {
-                        flashMessage("خطای CAPTCHA: ${out.message}")
-                    }
+                    is SolveOutcome.Failure -> flashMessage("خطا: ${out.message}")
                 }
             } catch (e: Exception) {
-                flashMessage("خطا: ${e.message ?: e.javaClass.simpleName}")
+                flashMessage("خطا: ${e.message}")
             } finally {
                 captchaBusy.value = false
             }
         }
     }
 
-    private suspend fun runJs(onJs: (String, (String?) -> Unit) -> Unit, script: String): String? {
-        val def = CompletableDeferred<String?>()
-        onJs(script) { def.complete(it) }
-        return withTimeoutOrNull(8_000) { def.await() }
+    /** SubmitExecutor — used by Schedule tab. Real click + real log. */
+    override suspend fun runScheduledSubmit(startedAtMs: Long): List<ActionLogEntry> {
+        val logs = mutableListOf<ActionLogEntry>()
+        if (jsRunner == null) {
+            logs += ActionLogEntry(startedAtMs, "-", "-", "SUBMIT", false, "jsRunner خالی — تب مرورگر را باز کنید")
+            return logs
+        }
+        refreshQueueAndActive()
+        var q = queue.value
+        if (q.isEmpty()) {
+            val all = repo.getAll().filter { it.readable }
+            if (all.isEmpty()) {
+                logs += ActionLogEntry(System.currentTimeMillis(), "-", "-", "SUBMIT", false, "پروفایلی در صف نیست")
+                return logs
+            }
+            repo.setQueue(all.map { it.id })
+            refreshQueueAndActive()
+            q = queue.value
+        }
+        for (i in q.indices) {
+            val p = q[i]
+            try {
+                switchToIndexBlocking(i, q)
+                delay(150)
+                // ensure form has data
+                val snap = formSnapshots[p.id]
+                if (snap != null) runJs(FormPageScripts.restore(snap))
+                else {
+                    val plan = preparePlanFor(p)
+                    if (plan.okCount > 0) runJs(FormFillPlanner.buildFillJavaScript(plan))
+                }
+                delay(100)
+                val clickRaw = runJs(FormPageScripts.CLICK_SUBMIT)
+                val click = parseClick(clickRaw)
+                val at = System.currentTimeMillis()
+                logs += ActionLogEntry(
+                    atMs = at,
+                    profileId = p.id,
+                    profileName = p.displayName,
+                    action = "SUBMIT",
+                    ok = click.ok,
+                    detail = if (click.ok) "کلیک Submit در ${at - startedAtMs}ms پس از شروع · ${click.label}"
+                    else (click.error ?: "ناموفق"),
+                )
+                // فاصله کوتاه بین نفرات (محدودیت مرورگر/شبکه)
+                delay(400)
+            } catch (e: Exception) {
+                logs += ActionLogEntry(
+                    System.currentTimeMillis(), p.id, p.displayName, "SUBMIT", false,
+                    e.message ?: e.javaClass.simpleName,
+                )
+            }
+        }
+        return logs
     }
 
-    private data class Detected(
-        val type: String?,
-        val sitekey: String?,
-        val invisible: Boolean,
-        val url: String?,
-    )
+    private data class ClickResult(val ok: Boolean, val label: String = "", val error: String? = null)
+
+    private fun parseClick(raw: String?): ClickResult {
+        val s = unwrapJsString(raw ?: "")
+        return try {
+            val o = JSONObject(s)
+            ClickResult(o.optBoolean("ok"), o.optString("label"), o.optString("error").ifBlank { null })
+        } catch (_: Exception) {
+            ClickResult(false, error = s.ifBlank { "پاسخ نامعتبر" })
+        }
+    }
+
+    private suspend fun runJs(script: String): String? {
+        val runner = jsRunner ?: return null
+        val def = CompletableDeferred<String?>()
+        runner(script) { def.complete(it) }
+        return withTimeoutOrNull(10_000) { def.await() }
+    }
+
+    private fun unwrapJsString(raw: String): String =
+        raw.trim().removeSurrounding("\"").replace("\\\"", "\"").replace("\\n", "")
+
+    private data class Detected(val type: String?, val sitekey: String?, val invisible: Boolean, val url: String?)
 
     private fun parseDetect(raw: String?): Detected {
-        if (raw.isNullOrBlank() || raw == "null") {
-            return Detected(null, null, false, null)
-        }
-        val cleaned = raw.trim()
-            .removeSurrounding("\"")
-            .replace("\\\"", "\"")
-            .replace("\\n", "")
+        if (raw.isNullOrBlank() || raw == "null") return Detected(null, null, false, null)
         return try {
-            val o = JSONObject(cleaned)
+            val o = JSONObject(unwrapJsString(raw))
             Detected(
-                type = o.optString("type").ifBlank { null },
-                sitekey = o.optString("sitekey").ifBlank { null },
-                invisible = o.optBoolean("invisible", false),
-                url = o.optString("url").ifBlank { null },
+                o.optString("type").ifBlank { null },
+                o.optString("sitekey").ifBlank { null },
+                o.optBoolean("invisible", false),
+                o.optString("url").ifBlank { null },
             )
         } catch (_: Exception) {
             Detected(null, null, false, null)
@@ -420,8 +503,8 @@ class BrowserViewModel(
         fun factory(context: Context) = viewModelFactory {
             initializer {
                 BrowserViewModel(
-                    repo = ProfilesGraph.repository(context),
-                    capMonster = CapMonsterGraph.repository(context),
+                    ProfilesGraph.repository(context),
+                    CapMonsterGraph.repository(context),
                 )
             }
         }
