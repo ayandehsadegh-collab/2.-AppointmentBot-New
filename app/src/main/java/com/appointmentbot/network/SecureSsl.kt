@@ -1,5 +1,6 @@
 package com.appointmentbot.network
 
+import android.net.http.X509TrustManagerExtensions
 import android.util.Log
 import okhttp3.OkHttpClient
 import java.io.ByteArrayInputStream
@@ -17,16 +18,16 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 /**
- * Builds OkHttp clients that keep full HTTPS validation (system roots + hostname checks)
- * while repairing **incomplete certificate chains** that many government servers send
- * (leaf only, missing intermediate). Browsers often auto-fetch intermediates via AIA;
- * plain OkHttp/Android does not — that yields:
- *   CertPathValidatorException: Trust anchor for certification path not found
+ * HTTPS client that keeps system certificate validation and hostname checks.
  *
- * Security rules:
- * - Does NOT trust all certificates
- * - Does NOT skip hostname verification
- * - Still validates the completed path against the system trust store
+ * Android Network Security Config requires custom TrustManagers to expose the
+ * hostname-aware method:
+ *   checkServerTrusted(X509Certificate[], String, String)
+ * Without it you get:
+ *   "Domain specific configurations require that hostname aware
+ *    checkServerTrusted(X509Certificate[], String, String) is used"
+ *
+ * Also repairs incomplete server chains via AIA (no TrustAll).
  */
 object SecureSsl {
 
@@ -38,9 +39,9 @@ object SecureSsl {
         return tmf.trustManagers.filterIsInstance<X509TrustManager>().first()
     }
 
-    /** TrustManager that retries validation after completing the chain via AIA CA Issuers. */
-    fun chainRepairTrustManager(system: X509TrustManager = systemTrustManager()): X509TrustManager =
-        object : X509TrustManager {
+    fun chainRepairTrustManager(system: X509TrustManager = systemTrustManager()): X509TrustManager {
+        val extensions = X509TrustManagerExtensions(system)
+        return object : X509TrustManager {
             override fun getAcceptedIssuers(): Array<X509Certificate> = system.acceptedIssuers
 
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
@@ -52,22 +53,34 @@ object SecureSsl {
                     system.checkServerTrusted(chain, authType)
                 } catch (first: CertificateException) {
                     if (!isMissingTrustAnchor(first) || chain.isEmpty()) throw first
-                    Log.w(TAG, "Incomplete chain / missing trust anchor — trying AIA intermediate fetch")
                     val completed = completeChainViaAia(chain)
                     if (completed.contentEquals(chain)) throw first
-                    try {
-                        system.checkServerTrusted(completed, authType)
-                        Log.i(TAG, "Chain validated after AIA repair (${completed.size} certs)")
-                    } catch (second: CertificateException) {
-                        Log.e(TAG, "Still untrusted after AIA repair: ${second.message}")
-                        throw CertificateException(
-                            "SSL: گواهی سایت پس از تکمیل زنجیره هم معتبر نیست. ${second.message}",
-                            second,
-                        )
-                    }
+                    system.checkServerTrusted(completed, authType)
+                }
+            }
+
+            /**
+             * Required by Android when Network Security Config is present.
+             * Discovered via reflection by the platform; return type must be List.
+             */
+            @Suppress("unused")
+            fun checkServerTrusted(
+                chain: Array<X509Certificate>,
+                authType: String,
+                host: String,
+            ): List<X509Certificate> {
+                return try {
+                    extensions.checkServerTrusted(chain, authType, host)
+                } catch (first: CertificateException) {
+                    if (!isMissingTrustAnchor(first) || chain.isEmpty()) throw first
+                    Log.w(TAG, "AIA chain repair for host=$host")
+                    val completed = completeChainViaAia(chain)
+                    if (completed.contentEquals(chain)) throw first
+                    extensions.checkServerTrusted(completed, authType, host)
                 }
             }
         }
+    }
 
     fun sslContext(trustManager: X509TrustManager = chainRepairTrustManager()): SSLContext {
         val ctx = SSLContext.getInstance("TLS")
@@ -75,13 +88,11 @@ object SecureSsl {
         return ctx
     }
 
-    /** OkHttp client with secure chain-repair TLS. Hostname verification stays default. */
     fun okHttpBuilder(): OkHttpClient.Builder {
         val tm = chainRepairTrustManager()
         val ctx = sslContext(tm)
         return OkHttpClient.Builder()
             .sslSocketFactory(ctx.socketFactory, tm)
-            // hostnameVerifier intentionally omitted → OkHttp default (strict)
             .connectTimeout(60, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(120, TimeUnit.SECONDS)
@@ -91,17 +102,28 @@ object SecureSsl {
             .followSslRedirects(true)
     }
 
+    /** Platform-default TLS (no custom TrustManager). Prefer when custom TM is not needed. */
+    fun defaultOkHttpBuilder(): OkHttpClient.Builder =
+        OkHttpClient.Builder()
+            .connectTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(120, TimeUnit.SECONDS)
+            .callTimeout(180, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+
     fun describeSslError(t: Throwable): String {
         val root = generateSequence(t) { it.cause }.toList()
         val msg = root.joinToString(" → ") { it.javaClass.simpleName + ": " + (it.message ?: "") }
         return when {
+            msg.contains("hostname aware", ignoreCase = true) ->
+                "SSL: TrustManager بدون hostname — اصلاح شده در نسخه جدید. $msg"
             msg.contains("Trust anchor", ignoreCase = true) ||
                 msg.contains("CertPathValidator", ignoreCase = true) ->
-                "SSL Trust anchor: زنجیره گواهی ناقص یا ریشه اعتماد یافت نشد. $msg"
+                "SSL Trust anchor: زنجیره گواهی ناقص. $msg"
             msg.contains("SSLHandshake", ignoreCase = true) ->
                 "SSL Handshake ناموفق: $msg"
-            msg.contains("CertificateException", ignoreCase = true) ->
-                "گواهی SSL نامعتبر: $msg"
             else -> msg
         }
     }
@@ -118,20 +140,14 @@ object SecureSsl {
         return false
     }
 
-    /**
-     * Append intermediate certificates discovered via Authority Information Access
-     * (CA Issuers), the same mechanism browsers use when the server omits intermediates.
-     */
     private fun completeChainViaAia(chain: Array<X509Certificate>): Array<X509Certificate> {
         val out = chain.toMutableList()
         var current = out.last()
         repeat(4) {
             if (current.subjectX500Principal == current.issuerX500Principal) return@repeat
-            // already have issuer in list?
             if (out.any { it.subjectX500Principal == current.issuerX500Principal }) return@repeat
             val url = aiaCaIssuersUrl(current) ?: return@repeat
             val next = downloadCertificate(url) ?: return@repeat
-            // avoid loops
             if (out.any { it.encoded.contentEquals(next.encoded) }) return@repeat
             out.add(next)
             current = next
@@ -141,24 +157,12 @@ object SecureSsl {
 
     private fun aiaCaIssuersUrl(cert: X509Certificate): String? {
         return try {
-            // OID 1.3.6.1.5.5.7.1.1 = Authority Information Access
             val bytes = cert.getExtensionValue("1.3.6.1.5.5.7.1.1") ?: return null
-            // extension is OCTET STRING wrapping the AIA sequence — crude scan for URI
             val asString = bytes.toString(Charsets.ISO_8859_1)
-            // Prefer http CA Issuers links
-            val http = Regex("https?://[^\\s\\x00-\\x1f\"<>]+" , RegexOption.IGNORE_CASE)
+            Regex("https?://[^\\s\\x00-\\x1f\"<>]+", RegexOption.IGNORE_CASE)
                 .findAll(asString)
                 .map { it.value.trimEnd('.', ',', ';') }
-                .firstOrNull {
-                    it.contains("ca", ignoreCase = true) ||
-                        it.endsWith(".crt", ignoreCase = true) ||
-                        it.endsWith(".cer", ignoreCase = true) ||
-                        it.endsWith(".p7c", ignoreCase = true) ||
-                        it.contains("certs", ignoreCase = true) ||
-                        it.contains("aia", ignoreCase = true)
-                }
-            http ?: Regex("https?://[^\\s\\x00-\\x1f\"<>]+", RegexOption.IGNORE_CASE)
-                .find(asString)?.value?.trimEnd('.', ',', ';')
+                .firstOrNull()
         } catch (_: Exception) {
             null
         }
@@ -176,12 +180,7 @@ object SecureSsl {
             conn.inputStream.use { input ->
                 val bytes = input.readBytes()
                 val cf = CertificateFactory.getInstance("X.509")
-                // try DER then PEM
-                try {
-                    cf.generateCertificate(ByteArrayInputStream(bytes)) as X509Certificate
-                } catch (_: Exception) {
-                    cf.generateCertificate(ByteArrayInputStream(bytes)) as X509Certificate
-                }
+                cf.generateCertificate(ByteArrayInputStream(bytes)) as X509Certificate
             }.also { conn.disconnect() }
         } catch (e: Exception) {
             Log.w(TAG, "AIA download failed for $url: ${e.message}")
