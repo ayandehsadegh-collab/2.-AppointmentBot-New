@@ -16,7 +16,6 @@ data class ScheduleConfig(
     val hour: Int = 0,
     val minute: Int = 0,
     val second: Int = 0,
-    /** If true, target is next occurrence of H:M:S today or tomorrow. */
     val useTodayOrNext: Boolean = true,
 ) {
     fun targetEpochMs(nowMs: Long = System.currentTimeMillis()): Long {
@@ -46,6 +45,7 @@ data class ActionLogEntry(
     val action: String,
     val ok: Boolean,
     val detail: String,
+    val outcome: ApplicantOutcome = if (ok) ApplicantOutcome.SUCCESS else ApplicantOutcome.FAILED,
 )
 
 data class ScheduleUiState(
@@ -58,4 +58,12 @@ data class ScheduleUiState(
     val message: String? = null,
     val logs: List<ActionLogEntry> = emptyList(),
     val lastRunAtMs: Long? = null,
+    val folderDisplayName: String? = null,
+    val folderOk: Boolean = false,
+    val liveEvents: List<ActionLiveEvent> = emptyList(),
 )
+
+/** Implemented by Browser layer that owns the WebView. */
+interface SubmitExecutor {
+    suspend fun runScheduledSubmit(startedAtMs: Long, ctx: ActionRunContext): List<ActionLogEntry>
+}
