@@ -19,7 +19,7 @@ class TurnstileTaskTest {
 
     @Test fun jsonMatchesDocumentedShape() {
         val json = valid.toJson()
-        assertEquals("TurnstileTask", json["type"]!!.jsonPrimitive.content)
+        assertEquals("TurnstileTaskProxyless", json["type"]!!.jsonPrimitive.content)
         assertEquals("https://Example.com/page", json["websiteURL"]!!.jsonPrimitive.content)
         assertEquals("0x4AAAAAAABUYP0XeMJF0xoy", json["websiteKey"]!!.jsonPrimitive.content)
         assertFalse(json.containsKey("proxyType"))
@@ -30,6 +30,7 @@ class TurnstileTaskTest {
         val t = valid.copy(proxy = ProxyConfig("socks5", "203.0.113.5", 1080, "u", "p"))
         assertTrue(t.validate().isEmpty())
         val json = t.toJson()
+        assertEquals("TurnstileTask", json["type"]!!.jsonPrimitive.content)
         assertEquals("socks5", json["proxyType"]!!.jsonPrimitive.content)
         assertEquals("203.0.113.5", json["proxyAddress"]!!.jsonPrimitive.content)
         assertEquals(1080, json["proxyPort"]!!.jsonPrimitive.int)
