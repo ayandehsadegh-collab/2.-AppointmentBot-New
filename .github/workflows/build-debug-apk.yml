@@ -47,33 +47,24 @@ jobs:
         with:
           packages: platform-tools build-tools;34.0.0 platforms;android-34
 
-      - name: Build installable APK (not testOnly)
-        run: |
-          gradle --no-daemon :app:testDebugUnitTest
-          # Prefer installable variant (debuggable=false) for phone Package Installer
-          gradle --no-daemon :app:assembleInstallable || gradle --no-daemon :app:assembleDebug
+      - name: assembleDebug (testOnly disabled via gradle.properties)
+        run: gradle --no-daemon :app:assembleDebug
 
-      - name: Locate and verify APK
+      - name: Verify APK
         run: |
           set -e
-          APK=$(ls app/build/outputs/apk/installable/*.apk 2>/dev/null | head -1)
-          if [ -z "$APK" ]; then
-            APK=app/build/outputs/apk/debug/app-debug.apk
-          fi
-          echo "Using APK: $APK"
+          APK=app/build/outputs/apk/debug/app-debug.apk
           test -f "$APK"
           SIZE=$(stat -c%s "$APK")
           echo "size=$SIZE"
           test "$SIZE" -gt 500000
           unzip -t "$APK" | tail -3
-          # Fail if testOnly is present in binary manifest dump (best-effort)
-          if command -v aapt >/dev/null 2>&1; then
-            aapt dump badging "$APK" | head -20
-            aapt dump xmltree "$APK" AndroidManifest.xml 2>/dev/null | grep -i testOnly || echo "testOnly not found in manifest dump (good)"
-          fi
           AS=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name apksigner -type f 2>/dev/null | head -1)
-          if [ -n "$AS" ]; then
-            "$AS" verify --verbose "$APK"
+          if [ -n "$AS" ]; then "$AS" verify --verbose "$APK"; fi
+          # aapt if available
+          AAPT=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name aapt -type f 2>/dev/null | head -1)
+          if [ -n "$AAPT" ]; then
+            "$AAPT" dump badging "$APK" | head -15
           fi
           cp "$APK" AppointmentBot-INSTALL.apk
           ls -la AppointmentBot-INSTALL.apk

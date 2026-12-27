@@ -21,15 +21,6 @@ android {
             isMinifyEnabled = false
             isShrinkResources = false
         }
-        // Installable build for phones (same code, signed with debug keystore, NOT testOnly)
-        create("installable") {
-            initWith(getByName("debug"))
-            matchingFallbacks += listOf("debug")
-            isDebuggable = false
-            isMinifyEnabled = false
-            isShrinkResources = false
-            versionNameSuffix = "-install"
-        }
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -50,7 +41,6 @@ android {
     testOptions { unitTests.isReturnDefaultValues = true }
 }
 
-// Default assembleDebug still runs unit tests
 tasks.matching { it.name == "assembleDebug" }.configureEach { dependsOn("testDebugUnitTest") }
 
 dependencies {
@@ -72,7 +62,6 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
     ksp("androidx.room:room-compiler:2.6.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
-    "installableImplementation"("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
