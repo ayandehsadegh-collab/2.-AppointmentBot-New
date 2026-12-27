@@ -3,7 +3,6 @@ package com.appointmentbot.schedule
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -13,10 +12,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * SAF-based output folder: persistable tree URI, HTML per applicant, TXT logs under «لاگ».
- * All I/O on Dispatchers.IO.
- */
 class OutputStorage(private val context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -42,7 +37,6 @@ class OutputStorage(private val context: Context) {
         try {
             context.contentResolver.takePersistableUriPermission(uri, flags)
         } catch (_: SecurityException) {
-            // still store; may work for session
         }
         prefs.edit()
             .putString(KEY_URI, uri.toString())
@@ -72,7 +66,6 @@ class OutputStorage(private val context: Context) {
         return root.createDirectory(LOG_FOLDER)
     }
 
-    /** Unique name: base.ext, base_2.ext, … */
     private fun uniqueFile(parent: DocumentFile, baseName: String, ext: String): DocumentFile? {
         val safeBase = sanitizeFileBase(baseName).ifBlank { "output" }
         var name = "$safeBase.$ext"
@@ -85,6 +78,12 @@ class OutputStorage(private val context: Context) {
         return parent.createFile(if (ext == "html") "text/html" else "text/plain", name)
     }
 
+    private fun logFile(dir: DocumentFile, profileId: String, profileName: String): DocumentFile? {
+        val fileName = sanitizeFileBase(profileName.ifBlank { profileId }) + ".txt"
+        dir.findFile(fileName)?.let { return it }
+        return dir.createFile("text/plain", fileName)
+    }
+
     suspend fun appendLogLine(
         profileId: String,
         profileName: String,
@@ -94,24 +93,13 @@ class OutputStorage(private val context: Context) {
             try {
                 val root = root() ?: return@withContext Result.failure(IllegalStateException("پوشه ذخیره‌سازی انتخاب نشده یا دسترسی ندارد"))
                 val dir = logDir(root) ?: return@withContext Result.failure(IllegalStateException("ایجاد پوشه لاگ ناموفق"))
-                val fileName = sanitizeFileBase(profileName.ifBlank { profileId }) + ".txt"
-                var file = dir.findFile(fileName)
-                if (file == null || !file.exists()) {
-                    file = dir.createFile("text/plain", fileName)
-                        ?: return@withContext Result.failure(IllegalStateException("ایجاد فایل لاگ ناموفق"))
-                }
+                val file = logFile(dir, profileId, profileName)
+                    ?: return@withContext Result.failure(IllegalStateException("ایجاد فایل لاگ ناموفق"))
                 val existing = readAll(file)
                 val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-                val next = if (existing.isBlank()) line else existing.trimEnd() + "\n" + line
-                // If line already has time prefix use as-is when caller provided; else prefix
-                val toWrite = if (line.startsWith("[")) next else {
-                    val withStamp = "[$stamp] $line"
-                    if (existing.isBlank()) withStamp else existing.trimEnd() + "\n" + withStamp
-                }
-                writeAll(file, if (line.startsWith("[")) next else {
-                    val withStamp = "[$stamp] $line"
-                    if (existing.isBlank()) withStamp else existing.trimEnd() + "\n" + withStamp
-                })
+                val entry = if (line.startsWith("[")) line else "[$stamp] $line"
+                val next = if (existing.isBlank()) entry else existing.trimEnd() + "\n" + entry
+                writeAll(file, next)
                 Result.success(Unit)
             } catch (e: Exception) {
                 Result.failure(e)
@@ -124,7 +112,7 @@ class OutputStorage(private val context: Context) {
         profileName: String,
         mode: RunMode,
         scheduledLabel: String?,
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<Unit> {
         val date = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         val header = buildString {
             appendLine("=== لاگ متقاضی ===")
@@ -135,27 +123,8 @@ class OutputStorage(private val context: Context) {
             if (!scheduledLabel.isNullOrBlank()) appendLine("زمان‌بندی: $scheduledLabel")
             appendLine("--- مراحل ---")
         }
-        appendLogRaw(profileId, profileName, header)
+        return appendLogLine(profileId, profileName, header.trimEnd())
     }
-
-    private suspend fun appendLogRaw(profileId: String, profileName: String, text: String): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            mutex.withLock {
-                try {
-                    val root = root() ?: return@withContext Result.failure(IllegalStateException("پوشه انتخاب نشده"))
-                    val dir = logDir(root) ?: return@withContext Result.failure(IllegalStateException("پوشه لاگ"))
-                    val fileName = sanitizeFileBase(profileName.ifBlank { profileId }) + ".txt"
-                    var file = dir.findFile(fileName)
-                    if (file == null) file = dir.createFile("text/plain", fileName)
-                    if (file == null) return@withContext Result.failure(IllegalStateException("فایل لاگ"))
-                    val existing = readAll(file)
-                    writeAll(file, if (existing.isBlank()) text else existing.trimEnd() + "\n" + text)
-                    Result.success(Unit)
-                } catch (e: Exception) {
-                    Result.failure(e)
-                }
-            }
-        }
 
     data class HtmlSaveResult(
         val ok: Boolean,
@@ -225,9 +194,8 @@ class OutputStorage(private val context: Context) {
     }
 
     private fun readAll(file: DocumentFile): String {
-        val uri = file.uri
         return try {
-            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+            context.contentResolver.openInputStream(file.uri)?.bufferedReader()?.use { it.readText() } ?: ""
         } catch (_: Exception) {
             ""
         }
@@ -246,7 +214,6 @@ class OutputStorage(private val context: Context) {
         private const val KEY_NAME = "tree_name"
         const val LOG_FOLDER = "لاگ"
 
-        /** Keep letters/digits/Persian and * _ - ; strip path separators. */
         fun sanitizeFileBase(raw: String): String {
             val cleaned = raw
                 .replace(Regex("[/\\\\:\\?\\\"<>|]"), "_")
