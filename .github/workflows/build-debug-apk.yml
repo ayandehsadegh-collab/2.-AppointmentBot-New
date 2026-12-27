@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -47,36 +47,70 @@ jobs:
         with:
           packages: platform-tools build-tools;34.0.0 platforms;android-34
 
-      - name: assembleDebug
+      - name: assembleInstall
         run: |
-          # Force testOnly=false on the command line as well
-          gradle --no-daemon :app:assembleDebug -Pandroid.injected.testOnly=false
+          gradle --no-daemon :app:assembleInstall -Pandroid.injected.testOnly=false
 
-      - name: Package and verify APK
+      - name: Verify and package APK
         run: |
           set -e
-          APK=app/build/outputs/apk/debug/app-debug.apk
+          # AGP outputs install build under outputs/apk/install/
+          APK=$(find app/build/outputs/apk -name "*.apk" | head -1)
+          echo "Found APK: $APK"
           test -f "$APK"
           SIZE=$(stat -c%s "$APK")
           echo "APK size=$SIZE"
           test "$SIZE" -gt 500000
-          unzip -t "$APK" | tail -3
-          # Fail if testOnly slipped in
-          if unzip -p "$APK" AndroidManifest.xml 2>/dev/null | strings | grep -qi 'testOnly'; then
-            echo "WARNING: testOnly string found in manifest binary (may still be false)"
-          fi
-          AAPT=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name aapt -type f 2>/dev/null | head -1)
-          if [ -n "$AAPT" ]; then
-            "$AAPT" dump badging "$APK" | head -5
-          fi
-          cp "$APK" AppointmentBot-INSTALL.apk
-          ls -la AppointmentBot-INSTALL.apk
-          echo "applicationId=com.appointmentbot.ivsf2026 version=1.0.3"
 
-      - name: Upload APK
+          # Must have JAR (v1) signature files for some OEM installers
+          if ! unzip -l "$APK" | grep -qE 'META-INF/.*\.(RSA|DSA|EC)'; then
+            echo "ERROR: missing V1 META-INF signature — re-sign with apksigner"
+            KS="$HOME/.android/debug.keystore"
+            APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name apksigner -type f | head -1)
+            "$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
+              --ks-key-alias androiddebugkey --v1-signing-enabled true --v2-signing-enabled true \
+              --out AppointmentBot-INSTALL.apk "$APK"
+          else
+            cp "$APK" AppointmentBot-INSTALL.apk
+          fi
+
+          ls -la AppointmentBot-INSTALL.apk
+          unzip -l AppointmentBot-INSTALL.apk | grep -E 'META-INF/.*\.(RSA|SF|MF)' || true
+
+          AAPT=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name aapt -type f | head -1)
+          if [ -n "$AAPT" ]; then
+            "$AAPT" dump badging AppointmentBot-INSTALL.apk | head -8
+          fi
+
+          # Fail hard if testOnly=true
+          if [ -n "$AAPT" ]; then
+            BAD=$("$AAPT" dump badging AppointmentBot-INSTALL.apk || true)
+            echo "$BAD" | grep -qi 'testOnly=true' && { echo "FATAL: testOnly=true"; exit 1; } || true
+          fi
+
+          echo "applicationId=com.appointmentbot.ivsf2026 version=1.0.4"
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: AppointmentBot-INSTALL
           path: AppointmentBot-INSTALL.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish GitHub Release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.4-install
+          name: AppointmentBot 1.0.4 (installable)
+          body: |
+            APK قابل نصب برای Android 13+
+            - package: com.appointmentbot.ivsf2026
+            - versionCode: 71
+            - امضای V1+V2+V3
+            - بدون testOnly
+            قبل از نصب نسخه قبلی را uninstall کنید.
+          files: AppointmentBot-INSTALL.apk
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

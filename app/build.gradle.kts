@@ -8,21 +8,42 @@ plugins {
 android {
     namespace = "com.appointmentbot"
     compileSdk = 34
+
     defaultConfig {
-        // Fresh id avoids signature conflict with older installs
         applicationId = "com.appointmentbot.ivsf2026"
         minSdk = 26
         targetSdk = 33
-        versionCode = 70
-        versionName = "1.0.3"
+        versionCode = 71
+        versionName = "1.0.4"
     }
+
+    signingConfigs {
+        getByName("debug") {
+            // OEM installers on some Android 13 devices reject V2-only APKs
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    }
+
     buildTypes {
         getByName("debug") {
             isDebuggable = true
             isMinifyEnabled = false
             isShrinkResources = false
+            signingConfig = signingConfigs.getByName("debug")
+        }
+        // Installable APK for phone File Manager (not debuggable, still debug-signed)
+        create("install") {
+            initWith(getByName("debug"))
+            isDebuggable = false
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("debug")
         }
     }
+
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
