@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
@@ -76,7 +75,14 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
     }
 
     fun runJs(js: String, done: (String?) -> Unit) {
-        webViewRef?.evaluateJavascript(js) { result -> done(result) } ?: done(null)
+        val wv = webViewRef
+        if (wv == null) {
+            done(null)
+            return
+        }
+        wv.post {
+            wv.evaluateJavascript(js) { result -> done(result) }
+        }
     }
 
     Column(modifier.fillMaxSize()) {
@@ -91,15 +97,16 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
 
             val profileLine = when {
                 state.queue.isNotEmpty() ->
-                    "صف: ${state.queueIndex + 1}/${state.queue.size} · ${state.activeProfile?.displayName ?: "—"}"
+                    "متقاضی ${state.queueIndex + 1}/${state.queue.size}: ${state.activeProfile?.displayName ?: "—"}"
                 state.activeProfile != null ->
                     "فعال: ${state.activeProfile!!.displayName}"
-                else -> "پروفایل فعال نیست"
+                else -> "پروفایل فعال نیست — ابتدا فعال‌سازی همه"
             }
             Text(
                 profileLine,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (state.activeProfile == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                color = if (state.activeProfile == null) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurface,
             )
 
             if (state.queue.isNotEmpty()) {
@@ -110,10 +117,23 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
                     state.queue.forEachIndexed { i, p ->
                         FilterChip(
                             selected = i == state.queueIndex,
-                            onClick = { vm.selectQueueIndex(i) },
+                            onClick = { vm.switchToIndex(i, reloadForm = true) },
                             label = { Text("${i + 1}. ${p.displayName}") },
+                            enabled = !state.batchRunning,
                         )
                     }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { vm.prevApplicant() },
+                        modifier = Modifier.weight(1f),
+                        enabled = !state.batchRunning && state.queueIndex > 0,
+                    ) { Text("قبلی") }
+                    OutlinedButton(
+                        onClick = { vm.nextApplicant() },
+                        modifier = Modifier.weight(1f),
+                        enabled = !state.batchRunning && state.queueIndex < state.queue.lastIndex,
+                    ) { Text("نفر بعد") }
                 }
             }
 
@@ -133,43 +153,44 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
                 OutlinedButton(
                     onClick = { vm.activateAllProfiles() },
                     modifier = Modifier.weight(1f),
+                    enabled = !state.batchRunning,
                 ) { Text("فعال‌سازی همه") }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
-                    onClick = {
-                        vm.applyFill { js, done -> runJs(js, done) }
-                    },
+                    onClick = { vm.applyFill { js, done -> runJs(js, done) } },
                     modifier = Modifier.weight(1f),
                     enabled = state.activeProfile != null && !state.batchRunning,
-                ) { Text("پر کردن همین نفر") }
+                ) { Text("پر کردن") }
                 Button(
                     onClick = {
                         vm.runBatchFill(
                             onJs = { js, done -> runJs(js, done) },
-                            onNeedReload = {
-                                webViewRef?.loadUrl(DEFAULT_FORM_URL)
-                            },
+                            onNeedReload = { /* requestLoad already called in VM */ },
                         )
                     },
                     modifier = Modifier.weight(1f),
                     enabled = !state.batchRunning,
-                ) { Text(if (state.batchRunning) "در حال پر…" else "پر کردن همه") }
+                ) { Text(if (state.batchRunning) "…" else "پر همه") }
+            }
+
+            Button(
+                onClick = { vm.solveCaptchaOnPage { js, done -> runJs(js, done) } },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !state.captchaBusy && !state.batchRunning,
+            ) {
+                Text(if (state.captchaBusy) "در حال حل CAPTCHA…" else "حل CAPTCHA با CapMonster")
             }
 
             state.message?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+                Text(it, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary)
             }
             state.pageError?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
-            if (state.loading) {
+            if (state.loading || state.captchaBusy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
         }
@@ -208,13 +229,11 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
                         }
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                vm.setLoading(true)
-                                vm.onPageError(null)
+                                vm.onPageStarted()
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
-                                vm.setLoading(false)
-                                if (!url.isNullOrBlank() && url != "about:blank") vm.setUrl(url)
+                                vm.onPageFinished(url)
                             }
 
                             override fun onReceivedError(
@@ -223,9 +242,7 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
                                 error: WebResourceError?,
                             ) {
                                 if (request?.isForMainFrame == true) {
-                                    vm.onPageError(
-                                        "خطا در بارگذاری: ${error?.description ?: "نامشخص"}",
-                                    )
+                                    vm.onPageError("خطا: ${error?.description ?: "نامشخص"}")
                                 }
                             }
 
@@ -298,15 +315,13 @@ fun BrowserRoute(modifier: Modifier = Modifier) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(state.pageError!!, color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = { vm.requestLoad(DEFAULT_FORM_URL) }) {
-                        Text("تلاش مجدد")
-                    }
+                    TextButton(onClick = { vm.requestLoad(DEFAULT_FORM_URL) }) { Text("تلاش مجدد") }
                 }
             }
         }
 
         Text(
-            "پر کردن همه = به نوبت برای هر نفر. بعد از OK صفحه را ببینید. CAPTCHA بعد از Submit با CapMonster.",
+            "۱) فعال‌سازی همه  ۲) پر کردن  ۳) Submit در سایت  ۴) حل CAPTCHA با CapMonster  ۵) نفر بعد",
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
