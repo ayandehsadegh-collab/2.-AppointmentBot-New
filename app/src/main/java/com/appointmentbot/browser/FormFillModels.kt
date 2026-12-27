@@ -1,5 +1,6 @@
 package com.appointmentbot.browser
 
+import com.appointmentbot.automation.BirthDateFormat
 import com.appointmentbot.profiles.FieldMapping
 import com.appointmentbot.profiles.Profile
 
@@ -50,12 +51,20 @@ object FormFillPlanner {
                     required = m.required,
                 )
             } else {
-                val v = fieldValues[m.profileField].orEmpty().trim()
+                val raw = fieldValues[m.profileField].orEmpty().trim()
+                val isDob = m.profileField == "dateOfBirth" || m.htmlName == "date_of_birth" ||
+                    m.inputType == "date" && m.htmlName.contains("birth", ignoreCase = true)
+                val valueForSite = if (isDob || m.inputType == "date") {
+                    BirthDateFormat.toSiteFormat(raw) ?: raw
+                } else raw
+
                 val status = when {
-                    v.isBlank() && m.required -> FillStatus.MISSING_VALUE
-                    v.isBlank() -> FillStatus.NEEDS_REVIEW
-                    m.inputType == "date" && !DATE.matches(v) -> FillStatus.INVALID
-                    m.inputType == "email" && v.isNotBlank() && !EMAIL.matches(v) -> FillStatus.INVALID
+                    raw.isBlank() && m.required -> FillStatus.MISSING_VALUE
+                    raw.isBlank() -> FillStatus.NEEDS_REVIEW
+                    isDob && BirthDateFormat.toSiteFormat(raw) == null -> FillStatus.INVALID
+                    m.inputType == "date" && !isDob && BirthDateFormat.toSiteFormat(raw) == null &&
+                        !ISO_DATE.matches(raw) -> FillStatus.INVALID
+                    m.inputType == "email" && raw.isNotBlank() && !EMAIL.matches(raw) -> FillStatus.INVALID
                     else -> FillStatus.OK
                 }
                 FillPreviewRow(
@@ -63,8 +72,8 @@ object FormFillPlanner {
                     htmlName = m.htmlName,
                     htmlId = m.htmlId,
                     inputType = m.inputType,
-                    rawValue = v,
-                    displayValue = mask(m.profileField, v),
+                    rawValue = raw,
+                    displayValue = if (status == FillStatus.OK && valueForSite.isNotBlank()) valueForSite else raw.ifBlank { "—" },
                     status = status,
                     required = m.required,
                 )
@@ -72,65 +81,57 @@ object FormFillPlanner {
         }
         return FillPlan(
             profileId = profile.id,
-            profileLabel = profile.displayName,
+            profileLabel = profile.displayName.ifBlank { "${profile.name} ${profile.surname}" },
             siteId = mappings.firstOrNull()?.siteId.orEmpty(),
             rows = rows,
         )
     }
 
-    fun mask(field: String, value: String): String {
-        if (value.isBlank()) return "—"
-        return when (field) {
-            "phoneNumber", "emailAddress", "foreignDocumentNumber" ->
-                if (value.length <= 4) "****" else value.take(3) + "****" + value.takeLast(2)
-            else -> value
-        }
-    }
-
+    /** JS that sets form fields using site-ready values (dates as yy/mm/dd). */
     fun buildFillJavaScript(plan: FillPlan): String {
-        val items = plan.rows.filter {
-            it.status == FillStatus.OK && it.inputType != "file" && it.rawValue.isNotBlank()
+        val pairs = plan.rows.filter {
+            (it.status == FillStatus.OK || it.status == FillStatus.NEEDS_REVIEW) &&
+                it.inputType != "file" && it.displayValue.isNotBlank() && it.displayValue != "—"
         }
-        val jsonItems = items.joinToString(",") { row ->
-            val name = escapeJs(row.htmlName)
-            val id = escapeJs(row.htmlId)
-            val value = escapeJs(row.rawValue)
-            val type = escapeJs(row.inputType)
-            "{name:'$name',id:'$id',value:'$value',type:'$type'}"
+        val items = pairs.joinToString(",") { row ->
+            val v = if (row.profileField == "dateOfBirth" || row.htmlName == "date_of_birth") {
+                BirthDateFormat.toSiteFormat(row.rawValue) ?: row.displayValue
+            } else if (row.inputType == "date") {
+                BirthDateFormat.toSiteFormat(row.rawValue) ?: row.displayValue
+            } else {
+                row.displayValue
+            }
+            "{name:'${escapeJs(row.htmlName)}',id:'${escapeJs(row.htmlId)}',value:'${escapeJs(v)}'}"
         }
         return """
         (function(){
-          var items = [$jsonItems];
+          var items = [$items];
           var results = [];
-          function setVal(el, value) {
-            if (!el) return false;
-            try {
-              if (el.tagName === 'SELECT') {
-                var opts = el.options;
-                for (var i = 0; i < opts.length; i++) {
-                  if (opts[i].value === value || opts[i].text === value) {
-                    el.selectedIndex = i;
-                    el.dispatchEvent(new Event('change', {bubbles:true}));
-                    return true;
-                  }
-                }
-                el.value = value;
-                el.dispatchEvent(new Event('change', {bubbles:true}));
-                return true;
-              }
-              el.focus();
-              el.value = value;
-              el.dispatchEvent(new Event('input', {bubbles:true}));
-              el.dispatchEvent(new Event('change', {bubbles:true}));
-              return true;
-            } catch(e) { return false; }
-          }
           items.forEach(function(it){
             var el = null;
-            if (it.id) el = document.getElementById(it.id);
-            if (!el && it.name) el = document.querySelector('[name="'+it.name+'"]');
-            var ok = setVal(el, it.value);
-            results.push({name: it.name, id: it.id, ok: !!ok, found: !!el});
+            if (it.name) {
+              var byName = document.getElementsByName(it.name);
+              if (byName && byName.length) el = byName[0];
+            }
+            if (!el && it.id) el = document.getElementById(it.id);
+            if (!el) { results.push({name:it.name, ok:false, reason:'not-found'}); return; }
+            try {
+              if (el.tagName === 'SELECT') {
+                el.value = it.value;
+                for (var j=0;j<el.options.length;j++){
+                  if (el.options[j].value===it.value || el.options[j].text===it.value){ el.selectedIndex=j; break; }
+                }
+                el.dispatchEvent(new Event('change',{bubbles:true}));
+              } else {
+                el.focus();
+                el.value = it.value;
+                el.dispatchEvent(new Event('input',{bubbles:true}));
+                el.dispatchEvent(new Event('change',{bubbles:true}));
+              }
+              results.push({name:it.name, ok:true});
+            } catch(e) {
+              results.push({name:it.name, ok:false, reason:String(e)});
+            }
           });
           return JSON.stringify(results);
         })();
@@ -143,6 +144,6 @@ object FormFillPlanner {
             .replace("\n", "\\n")
             .replace("\r", "")
 
-    private val DATE = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+    private val ISO_DATE = Regex("^\\d{4}-\\d{2}-\\d{2}$")
     private val EMAIL = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
 }

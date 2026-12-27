@@ -1,58 +1,63 @@
 package com.appointmentbot.automation
 
 /**
- * Site requires birth date as yy/mm/dd (e.g. 85/04/12).
- * Never output yyyy-mm-dd for the form field.
+ * Site requires birth date strictly as: yy/mm/dd
+ * Example: 85/04/12
+ *
+ * Accepts common stored forms and always outputs slash form — never yyyy-mm-dd or yy-mm-dd.
  */
 object BirthDateFormat {
 
-    private val SITE = Regex("^(\\d{2})/(\\d{2})/(\\d{2})$")
+    private val SITE_SLASH = Regex("^(\\d{2})/(\\d{2})/(\\d{2})$")
+    private val SITE_DASH = Regex("^(\\d{2})-(\\d{2})-(\\d{2})$") // yy-mm-dd → convert
     private val ISO = Regex("^(\\d{4})-(\\d{2})-(\\d{2})$")
     private val SLASH_FULL = Regex("^(\\d{4})/(\\d{2})/(\\d{2})$")
+    private val LOOSE = Regex("^(\\d{2,4})[/\\-.](\\d{1,2})[/\\-.](\\d{1,2})$")
 
-    /** Normalize any common input to yy/mm/dd or null if invalid. */
+    /** Normalize to yy/mm/dd or null if invalid. */
     fun toSiteFormat(raw: String?): String? {
         val s = raw?.trim().orEmpty()
         if (s.isEmpty()) return null
-        SITE.matchEntire(s)?.let { m ->
-            val yy = m.groupValues[1].toInt()
-            val mm = m.groupValues[2].toInt()
-            val dd = m.groupValues[3].toInt()
-            return if (valid(yy, mm, dd)) format(yy, mm, dd) else null
+
+        SITE_SLASH.matchEntire(s)?.let { m ->
+            return pack(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
+        }
+        SITE_DASH.matchEntire(s)?.let { m ->
+            return pack(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
         }
         ISO.matchEntire(s)?.let { m ->
             val yyyy = m.groupValues[1].toInt()
-            val mm = m.groupValues[2].toInt()
-            val dd = m.groupValues[3].toInt()
-            val yy = yyyy % 100
-            return if (valid(yy, mm, dd)) format(yy, mm, dd) else null
+            return pack(yyyy % 100, m.groupValues[2].toInt(), m.groupValues[3].toInt())
         }
         SLASH_FULL.matchEntire(s)?.let { m ->
             val yyyy = m.groupValues[1].toInt()
+            return pack(yyyy % 100, m.groupValues[2].toInt(), m.groupValues[3].toInt())
+        }
+        if (s.matches(Regex("\\d{6}"))) {
+            return pack(
+                s.substring(0, 2).toInt(),
+                s.substring(2, 4).toInt(),
+                s.substring(4, 6).toInt(),
+            )
+        }
+        LOOSE.matchEntire(s)?.let { m ->
+            var y = m.groupValues[1].toInt()
             val mm = m.groupValues[2].toInt()
             val dd = m.groupValues[3].toInt()
-            val yy = yyyy % 100
-            return if (valid(yy, mm, dd)) format(yy, mm, dd) else null
-        }
-        // digits only 6: yymmdd
-        if (s.matches(Regex("\\d{6}"))) {
-            val yy = s.substring(0, 2).toInt()
-            val mm = s.substring(2, 4).toInt()
-            val dd = s.substring(4, 6).toInt()
-            return if (valid(yy, mm, dd)) format(yy, mm, dd) else null
+            if (y > 99) y %= 100
+            return pack(y, mm, dd)
         }
         return null
     }
 
     fun isValidSite(raw: String?): Boolean = toSiteFormat(raw) != null
 
-    private fun valid(yy: Int, mm: Int, dd: Int): Boolean {
-        if (mm !in 1..12) return false
-        if (dd !in 1..31) return false
-        if (yy !in 0..99) return false
-        return true
-    }
+    /** True if already exactly yy/mm/dd */
+    fun isExactSiteFormat(raw: String?): Boolean =
+        raw != null && SITE_SLASH.matches(raw.trim()) && toSiteFormat(raw) != null
 
-    private fun format(yy: Int, mm: Int, dd: Int): String =
-        "%02d/%02d/%02d".format(yy, mm, dd)
+    private fun pack(yy: Int, mm: Int, dd: Int): String? {
+        if (yy !in 0..99 || mm !in 1..12 || dd !in 1..31) return null
+        return "%02d/%02d/%02d".format(yy, mm, dd)
+    }
 }
