@@ -10,7 +10,7 @@ import java.net.URISyntaxException
 fun hostOf(url: String): String? = try {
     val uri = URI(url.trim())
     if (uri.scheme?.lowercase() in setOf("http", "https")) uri.host?.lowercase() else null
-} catch (e: URISyntaxException) {
+} catch (_: URISyntaxException) {
     null
 }
 
@@ -34,15 +34,11 @@ data class ProxyConfig(
     val password: String? = null,
 ) {
     fun validate(): List<String> = buildList {
-        if (type !in ALLOWED_TYPES) add("نوع پراکسی باید یکی از http، https، socks4 یا socks5 باشد.")
-        if (address.isBlank()) {
-            add("نشانی پراکسی خالی است.")
-        } else if (isLocal(address.trim())) {
-            add("استفاده از پراکسی محلی (همین دستگاه) مجاز نیست.")
-        }
-        if (port !in 1..65535) add("پورت پراکسی نامعتبر است.")
-        // Docs: ERROR_PROXY_CREDENTIALS_INVALID_CHARACTER – '%' is not allowed in login/password.
-        if (login?.contains('%') == true || password?.contains('%') == true) {
+        if (type.lowercase() !in ALLOWED_TYPES) add("نوع پراکسی نامعتبر است.")
+        if (address.isBlank()) add("آدرس پراکسی خالی است.")
+        if (isLocal(address.trim())) add("آدرس پراکسی نباید localhost باشد.")
+        if (port !in 1..65535) add("پورت پراکسی باید بین ۱ تا ۶۵۵۳۵ باشد.")
+        if ((login != null || password != null) && (login.orEmpty().contains('%') || password.orEmpty().contains('%'))) {
             add("نام کاربری یا رمز پراکسی نباید شامل کاراکتر % باشد.")
         }
     }
@@ -59,23 +55,17 @@ data class ProxyConfig(
     }
 }
 
-/** A captcha task that can be sent to createTask. New task types implement this interface. */
+/** A captcha task that can be sent to createTask. */
 sealed interface CaptchaTask {
     val typeName: String
     val websiteUrl: String
     val recommendedTimeoutMs: Long
     val websiteHost: String? get() = hostOf(websiteUrl)
-
-    /** Persian validation messages; empty when the task is valid. */
     fun validate(): List<String>
-
     fun toJson(): JsonObject
 }
 
-/**
- * Cloudflare Turnstile (regular). Fields follow
- * https://docs.capmonster.cloud/docs/captchas/turnstile-task/ (recommended timeout: 80 s).
- */
+/** Cloudflare Turnstile (docs recommended timeout ~80s). */
 data class TurnstileTask(
     override val websiteUrl: String,
     val websiteKey: String,
@@ -84,7 +74,7 @@ data class TurnstileTask(
     val data: String? = null,
     val proxy: ProxyConfig? = null,
 ) : CaptchaTask {
-    override val typeName: String = "TurnstileTask"
+    override val typeName: String = if (proxy == null) "TurnstileTaskProxyless" else "TurnstileTask"
     override val recommendedTimeoutMs: Long = 80_000L
 
     override fun validate(): List<String> = buildList {
@@ -109,5 +99,46 @@ data class TurnstileTask(
         }
     }
 
-    override fun toString() = "TurnstileTask(websiteUrl=$websiteUrl, websiteKey=<hidden>, proxy=${proxy?.let { "set" }})"
+    override fun toString() =
+        "TurnstileTask(websiteUrl=$websiteUrl, websiteKey=<hidden>, proxy=${proxy?.let { "set" }})"
+}
+
+/**
+ * Google reCAPTCHA v2 (checkbox / invisible) — CapMonster type NoCaptchaTaskProxyless.
+ * https://docs.capmonster.cloud/docs/captchas/recaptcha-v2-task/
+ */
+data class RecaptchaV2Task(
+    override val websiteUrl: String,
+    val websiteKey: String,
+    val isInvisible: Boolean = false,
+    val userAgent: String? = null,
+    val proxy: ProxyConfig? = null,
+) : CaptchaTask {
+    override val typeName: String =
+        if (proxy == null) "NoCaptchaTaskProxyless" else "NoCaptchaTask"
+    override val recommendedTimeoutMs: Long = 120_000L
+
+    override fun validate(): List<String> = buildList {
+        if (hostOf(websiteUrl) == null) add("نشانی صفحه معتبر نیست.")
+        if (websiteKey.isBlank()) add("کلید سایت (websiteKey) خالی است.")
+        proxy?.let { addAll(it.validate()) }
+    }
+
+    override fun toJson(): JsonObject = buildJsonObject {
+        put("type", typeName)
+        put("websiteURL", websiteUrl.trim())
+        put("websiteKey", websiteKey.trim())
+        if (isInvisible) put("isInvisible", true)
+        userAgent?.takeIf { it.isNotBlank() }?.let { put("userAgent", it) }
+        proxy?.let { p ->
+            put("proxyType", p.type)
+            put("proxyAddress", p.address.trim())
+            put("proxyPort", p.port)
+            p.login?.takeIf { it.isNotEmpty() }?.let { put("proxyLogin", it) }
+            p.password?.takeIf { it.isNotEmpty() }?.let { put("proxyPassword", it) }
+        }
+    }
+
+    override fun toString() =
+        "RecaptchaV2Task(websiteUrl=$websiteUrl, websiteKey=<hidden>, invisible=$isInvisible)"
 }
