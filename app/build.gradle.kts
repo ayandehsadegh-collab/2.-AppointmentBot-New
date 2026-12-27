@@ -13,13 +13,12 @@ android {
         applicationId = "com.appointmentbot.ivsf2026"
         minSdk = 26
         targetSdk = 33
-        versionCode = 71
-        versionName = "1.0.4"
+        versionCode = 80
+        versionName = "1.1.0"
     }
 
     signingConfigs {
         getByName("debug") {
-            // OEM installers on some Android 13 devices reject V2-only APKs
             enableV1Signing = true
             enableV2Signing = true
             enableV3Signing = true
@@ -33,7 +32,6 @@ android {
             isShrinkResources = false
             signingConfig = signingConfigs.getByName("debug")
         }
-        // Installable APK for phone File Manager (not debuggable, still debug-signed)
         create("install") {
             initWith(getByName("debug"))
             isDebuggable = false
