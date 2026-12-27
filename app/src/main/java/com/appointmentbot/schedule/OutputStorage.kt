@@ -12,6 +12,19 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * SAF output:
+ *  selectedFolder/
+ *    {ApplicantName}/
+ *      01_initial.html          ← real WebView DOM
+ *      02_form_completed.html
+ *      03_before_submit.html
+ *      04_after_submit.html
+ *      05_final_result.html
+ *      06_error_page.html       ← only if real error page DOM exists
+ *    لاگ/
+ *      {ApplicantName}.txt      ← execution log (not HTML)
+ */
 class OutputStorage(private val context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -66,22 +79,75 @@ class OutputStorage(private val context: Context) {
         return root.createDirectory(LOG_FOLDER)
     }
 
-    private fun uniqueFile(parent: DocumentFile, baseName: String, ext: String): DocumentFile? {
-        val safeBase = sanitizeFileBase(baseName).ifBlank { "output" }
-        var name = "$safeBase.$ext"
-        var n = 1
-        while (parent.findFile(name) != null) {
-            n++
-            name = "${safeBase}_$n.$ext"
-            if (n > 500) return null
-        }
-        return parent.createFile(if (ext == "html") "text/html" else "text/plain", name)
+    private fun applicantDir(root: DocumentFile, profileName: String, profileId: String): DocumentFile? {
+        val dirName = sanitizeFileBase(profileName.ifBlank { profileId }).ifBlank { "applicant_${profileId.take(8)}" }
+        root.findFile(dirName)?.let { if (it.isDirectory) return it }
+        return root.createDirectory(dirName)
     }
 
     private fun logFile(dir: DocumentFile, profileId: String, profileName: String): DocumentFile? {
         val fileName = sanitizeFileBase(profileName.ifBlank { profileId }) + ".txt"
         dir.findFile(fileName)?.let { return it }
         return dir.createFile("text/plain", fileName)
+    }
+
+    /**
+     * Save a real DOM snapshot into the applicant folder under a fixed stage name.
+     * [stageFile] e.g. "01_initial.html" — must end with .html
+     * Returns failure if [rawHtml] is blank (never invents site HTML).
+     */
+    suspend fun savePageSnapshot(
+        profileId: String,
+        profileName: String,
+        stageFile: String,
+        rawHtml: String?,
+    ): HtmlSaveResult = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            try {
+                if (rawHtml.isNullOrBlank()) {
+                    return@withContext HtmlSaveResult(
+                        ok = false,
+                        fileName = null,
+                        pathHint = null,
+                        message = "DOM خالی بود — HTML واقعی قابل دریافت نبود ($stageFile)",
+                        outcomeHint = ApplicantOutcome.NO_HTML,
+                    )
+                }
+                val root = root() ?: return@withContext HtmlSaveResult(
+                    false, null, null, "پوشه ذخیره‌سازی انتخاب نشده یا دسترسی ندارد", ApplicantOutcome.NO_HTML,
+                )
+                val dir = applicantDir(root, profileName, profileId)
+                    ?: return@withContext HtmlSaveResult(false, null, null, "ایجاد پوشه متقاضی ناموفق", ApplicantOutcome.NO_HTML)
+
+                val safeName = stageFile.trim().ifBlank { "snapshot.html" }
+                    .let { if (it.endsWith(".html", ignoreCase = true)) it else "$it.html" }
+
+                // Unique if already exists (re-runs)
+                var name = safeName
+                var n = 1
+                while (dir.findFile(name) != null) {
+                    n++
+                    val base = safeName.removeSuffix(".html").removeSuffix(".HTML")
+                    name = "${base}_$n.html"
+                    if (n > 200) break
+                }
+
+                val file = dir.createFile("text/html", name)
+                    ?: return@withContext HtmlSaveResult(false, null, null, "ایجاد فایل HTML ناموفق", ApplicantOutcome.NO_HTML)
+
+                val cleaned = maskSensitiveInHtml(rawHtml)
+                writeAll(file, cleaned)
+                HtmlSaveResult(
+                    ok = true,
+                    fileName = file.name,
+                    pathHint = "${dir.name}/${file.name}",
+                    message = "DOM ذخیره شد: ${dir.name}/${file.name} (${cleaned.length} کاراکتر)",
+                    outcomeHint = ApplicantOutcome.SUCCESS,
+                )
+            } catch (e: Exception) {
+                HtmlSaveResult(false, null, null, e.message ?: e.javaClass.simpleName, ApplicantOutcome.NO_HTML)
+            }
+        }
     }
 
     suspend fun appendLogLine(
@@ -115,12 +181,13 @@ class OutputStorage(private val context: Context) {
     ): Result<Unit> {
         val date = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         val header = buildString {
-            appendLine("=== لاگ متقاضی ===")
+            appendLine("=== لاگ متقاضی (TXT — نه HTML سایت) ===")
             appendLine("نام: $profileName")
             appendLine("شناسه: $profileId")
             appendLine("تاریخ: $date")
             appendLine("نوع اجرا: ${if (mode == RunMode.IMMEDIATE) "فوری" else "زمان‌بندی‌شده"}")
             if (!scheduledLabel.isNullOrBlank()) appendLine("زمان‌بندی: $scheduledLabel")
+            appendLine("پوشه HTML: ${sanitizeFileBase(profileName.ifBlank { profileId })}")
             appendLine("--- مراحل ---")
         }
         return appendLogLine(profileId, profileName, header.trimEnd())
@@ -129,69 +196,10 @@ class OutputStorage(private val context: Context) {
     data class HtmlSaveResult(
         val ok: Boolean,
         val fileName: String?,
+        val pathHint: String?,
         val message: String,
         val outcomeHint: ApplicantOutcome,
     )
-
-    suspend fun saveHtml(
-        profileId: String,
-        profileName: String,
-        html: String?,
-        suffix: String = "",
-        isErrorPage: Boolean = false,
-    ): HtmlSaveResult = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            try {
-                val root = root() ?: return@withContext HtmlSaveResult(
-                    false, null, "پوشه ذخیره‌سازی انتخاب نشده یا دسترسی ندارد", ApplicantOutcome.NO_HTML,
-                )
-                val base = buildHtmlBaseName(profileName, profileId, suffix, isErrorPage)
-                val content = when {
-                    !html.isNullOrBlank() -> html
-                    isErrorPage -> errorHtmlStub(profileName, profileId, "HTML واقعی در دسترس نبود")
-                    else -> return@withContext HtmlSaveResult(
-                        false, null, "محتوای HTML خالی بود", ApplicantOutcome.NO_HTML,
-                    )
-                }
-                val file = uniqueFile(root, base, "html")
-                    ?: return@withContext HtmlSaveResult(false, null, "ایجاد فایل HTML ناموفق", ApplicantOutcome.NO_HTML)
-                writeAll(file, content)
-                HtmlSaveResult(
-                    ok = true,
-                    fileName = file.name,
-                    message = "ذخیره شد: ${file.name}",
-                    outcomeHint = if (isErrorPage || html.isNullOrBlank()) ApplicantOutcome.PARTIAL else ApplicantOutcome.SUCCESS,
-                )
-            } catch (e: Exception) {
-                HtmlSaveResult(false, null, e.message ?: e.javaClass.simpleName, ApplicantOutcome.NO_HTML)
-            }
-        }
-    }
-
-    suspend fun saveErrorReportHtml(
-        profileId: String,
-        profileName: String,
-        stage: String,
-        error: String,
-    ): HtmlSaveResult {
-        val body = errorHtmlStub(profileName, profileId, "مرحله شکست: $stage\n$error")
-        return saveHtml(profileId, profileName, body, suffix = "_خطا", isErrorPage = true)
-    }
-
-    private fun errorHtmlStub(name: String, id: String, msg: String): String =
-        """<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="utf-8"/>
-<title>گزارش خطا — $name</title></head><body>
-<h1>گزارش خطای Action (HTML واقعی سایت نیست)</h1>
-<p>متقاضی: $name</p><p>شناسه: $id</p>
-<pre>${msg.replace("<", "&lt;")}</pre>
-</body></html>""".trimIndent()
-
-    private fun buildHtmlBaseName(name: String, id: String, suffix: String, isError: Boolean): String {
-        val parts = name.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-        val joined = if (parts.isEmpty()) id.take(8) else parts.joinToString("*")
-        val base = sanitizeFileBase(joined + suffix + if (isError) "_ERR" else "")
-        return if (base.isBlank()) "applicant_${id.take(8)}" else base
-    }
 
     private fun readAll(file: DocumentFile): String {
         return try {
@@ -214,12 +222,48 @@ class OutputStorage(private val context: Context) {
         private const val KEY_NAME = "tree_name"
         const val LOG_FOLDER = "لاگ"
 
+        /** Stage filenames (real DOM only). */
+        const val STAGE_INITIAL = "01_initial.html"
+        const val STAGE_FORM_COMPLETED = "02_form_completed.html"
+        const val STAGE_BEFORE_SUBMIT = "03_before_submit.html"
+        const val STAGE_AFTER_SUBMIT = "04_after_submit.html"
+        const val STAGE_FINAL = "05_final_result.html"
+        const val STAGE_ERROR = "06_error_page.html"
+
         fun sanitizeFileBase(raw: String): String {
             val cleaned = raw
-                .replace(Regex("[/\\\\:\\?\\\"<>|]"), "_")
+                .replace(Regex("[/\\\\:\\*\\?\\\"<>|]"), "_")
                 .replace(Regex("\\s+"), "_")
                 .trim('.', ' ', '_')
             return cleaned.take(80).ifBlank { "file" }
+        }
+
+        /**
+         * Strip / mask secrets from DOM before disk write.
+         * Does not invent content; only redacts sensitive field values.
+         */
+        fun maskSensitiveInHtml(html: String): String {
+            var h = html
+            // password inputs
+            h = h.replace(
+                Regex("(?i)(<input[^>]*type\\s*=\\s*[\"']password[\"'][^>]*value\\s*=\\s*[\"'])[^\"']*([\"'])"),
+                "$1***$2",
+            )
+            // g-recaptcha-response / turnstile response bodies
+            h = h.replace(
+                Regex("(?is)(<textarea[^>]*(?:g-recaptcha-response|cf-turnstile-response)[^>]*>)(.*?)(</textarea>)"),
+                "$1[REDACTED]$3",
+            )
+            h = h.replace(
+                Regex("(?i)(<input[^>]*(?:g-recaptcha-response|cf-turnstile-response)[^>]*value\\s*=\\s*[\"'])[^\"']*([\"'])"),
+                "$1[REDACTED]$2",
+            )
+            // Authorization-looking meta/tokens in value attributes (long base64-ish)
+            h = h.replace(
+                Regex("(?i)(name\\s*=\\s*[\"'](?:csrf|_token|authenticity_token)[\"'][^>]*value\\s*=\\s*[\"'])[^\"']{8,}([\"'])"),
+                "$1[REDACTED]$2",
+            )
+            return h
         }
     }
 }
