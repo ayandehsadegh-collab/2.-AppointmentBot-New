@@ -1,6 +1,5 @@
 package com.appointmentbot.browser
 
-/** JS for form snapshot/restore and submit click without full page reload. */
 object FormPageScripts {
 
     val SNAPSHOT = """
@@ -91,6 +90,14 @@ object FormPageScripts {
       } catch(e) {
         return JSON.stringify({ok:false, error: String(e)});
       }
+    })();
+    """.trimIndent()
+
+    /** Full page HTML for archival (may be large). */
+    val CAPTURE_HTML = """
+    (function(){
+      try { return document.documentElement.outerHTML; }
+      catch(e) { return ''; }
     })();
     """.trimIndent()
 }

@@ -12,12 +12,11 @@ android {
         applicationId = "com.appointmentbot"
         minSdk = 26
         targetSdk = 35
-        versionCode = 42
-        versionName = "0.1.42"
+        versionCode = 43
+        versionName = "0.1.43"
     }
     signingConfigs {
         create("appDebug") {
-            // Stable keystore committed as base64; CI / local decode to this path.
             val ks = file("keystore/appointmentbot-debug.jks")
             if (ks.exists()) {
                 storeFile = ks
@@ -41,9 +40,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     packaging {
-        jniLibs {
-            useLegacyPackaging = true
-        }
+        jniLibs { useLegacyPackaging = true }
     }
     testOptions { unitTests.isReturnDefaultValues = true }
 }
@@ -66,6 +63,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
+    implementation("androidx.documentfile:documentfile:1.0.1")
     ksp("androidx.room:room-compiler:2.6.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
