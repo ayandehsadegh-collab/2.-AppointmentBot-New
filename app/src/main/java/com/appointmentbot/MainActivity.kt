@@ -41,13 +41,9 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.appointmentbot.browser.BrowserRoute
-import com.appointmentbot.browser.BrowserViewModel
+import com.appointmentbot.automation.OpsRoute
 import com.appointmentbot.capmonster.ui.CapMonsterSettingsRoute
 import com.appointmentbot.profiles.ui.ProfilesRoute
-import com.appointmentbot.schedule.ScheduleRoute
-import com.appointmentbot.schedule.ScheduleViewModel
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -62,25 +58,39 @@ private fun AppointmentBotApp() {
     var selected by remember { mutableStateOf("خانه") }
     var showCapMonster by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
-    BackHandler(enabled = showCapMonster || showAbout) {
+    var opsMode by remember { mutableStateOf<String?>(null) } // fill | schedule
+
+    BackHandler(enabled = showCapMonster || showAbout || opsMode != null) {
         when {
             showCapMonster -> showCapMonster = false
             showAbout -> showAbout = false
+            opsMode != null -> opsMode = null
         }
     }
-    val sections = listOf("خانه", "پروفایل‌ها", "مرورگر", "زمان‌بندی", "تنظیمات")
-    val context = LocalContext.current
-    val browserVm: BrowserViewModel = viewModel(factory = BrowserViewModel.factory(context))
-    val scheduleVm: ScheduleViewModel = viewModel(factory = ScheduleViewModel.factory(context))
 
-    // اتصال اجراکننده واقعی Submit به زمان‌بندی
-    scheduleVm.executor = browserVm
+    // بدون تب مرورگر قابل مشاهده
+    val sections = listOf("خانه", "پروفایل‌ها", "تنظیمات")
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         MaterialTheme(colorScheme = lightColorScheme()) {
             when {
                 showCapMonster -> CapMonsterSettingsRoute(onBack = { showCapMonster = false })
                 showAbout -> AboutUsScreen(onBack = { showAbout = false })
+                opsMode != null -> Scaffold(
+                    topBar = {
+                        TopAppBar(
+                            title = { Text(if (opsMode == "fill") "پر کردن فرم" else "زمان‌بندی و ارسال") },
+                            navigationIcon = {
+                                OutlinedButton(onClick = { opsMode = null }) { Text("بازگشت") }
+                            },
+                        )
+                    },
+                ) { padding ->
+                    OpsRoute(
+                        modifier = Modifier.padding(padding),
+                        modeFillOnly = opsMode == "fill",
+                    )
+                }
                 else -> Scaffold(
                     topBar = { TopAppBar(title = { Text("مدیریت نوبت", fontWeight = FontWeight.Bold) }) },
                     bottomBar = {
@@ -98,14 +108,16 @@ private fun AppointmentBotApp() {
                 ) { padding ->
                     when (selected) {
                         "پروفایل‌ها" -> ProfilesRoute(Modifier.padding(padding))
-                        "مرورگر" -> BrowserRoute(Modifier.padding(padding), vm = browserVm)
-                        "زمان‌بندی" -> ScheduleRoute(Modifier.padding(padding), scheduleVm = scheduleVm)
                         "تنظیمات" -> SettingsPane(
                             modifier = Modifier.padding(padding),
                             onCapMonster = { showCapMonster = true },
                             onAbout = { showAbout = true },
                         )
-                        else -> HomePane(selected, Modifier.padding(padding))
+                        else -> HomePane(
+                            modifier = Modifier.padding(padding),
+                            onFill = { opsMode = "fill" },
+                            onSchedule = { opsMode = "schedule" },
+                        )
                     }
                 }
             }
@@ -114,34 +126,45 @@ private fun AppointmentBotApp() {
 }
 
 @Composable
-private fun HomePane(selected: String, modifier: Modifier) {
+private fun HomePane(
+    modifier: Modifier,
+    onFill: () -> Unit,
+    onSchedule: () -> Unit,
+) {
     LazyColumn(
         modifier = modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Text("خوش آمدید", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text("مدیریت پروفایل، تکمیل فرم، زمان‌بندی Submit و CapMonster")
+            Text("خانه", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text("عملیات سایت در پس‌زمینه انجام می‌شود؛ مرورگر قابل مشاهده حذف شده است.")
         }
         item {
-            Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(selected, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text(sectionDescription(selected))
-                }
+            Button(onClick = onFill, modifier = Modifier.fillMaxWidth()) {
+                Text("۱. پر کردن فرم")
             }
+            Text(
+                "بارگذاری متقاضیان، تکمیل فیلدها، اعتبارسنجی — بدون ارسال نهایی نوبت.",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         item {
-            Text("وضعیت قابلیت‌ها", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            listOf(
-                "پروفایل JSON/CSV و مدارک",
-                "فرم مستقل هر متقاضی (snapshot)",
-                "زمان‌بندی Submit با ثانیه",
-                "Action واقعی + خروجی",
-                "CapMonster برای CAPTCHA",
-            ).forEach { feature ->
-                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                    Text("•  $feature", Modifier.padding(14.dp))
+            Button(onClick = onSchedule, modifier = Modifier.fillMaxWidth()) {
+                Text("۲. زمان‌بندی و ارسال فرم")
+            }
+            Text(
+                "ساعت هدف، تذکره مشترک، پوشه خروجی، وضعیت زنده، CapMonster، ذخیره HTML پاسخ.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        item {
+            Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("نکات", fontWeight = FontWeight.SemiBold)
+                    Text("• پروفایل‌ها را از تب پروفایل‌ها بسازید یا Import کنید.")
+                    Text("• تاریخ تولد باید yy/mm/dd باشد (مثال 85/04/12).")
+                    Text("• موفقیت فقط از پاسخ واقعی سایت تشخیص داده می‌شود.")
+                    Text("• اگر سایت به JS سنگین وابسته باشد، نتیجه ممکن است «نامشخص» شود.")
                 }
             }
         }
@@ -156,7 +179,7 @@ private fun SettingsPane(modifier: Modifier, onCapMonster: () -> Unit, onAbout: 
     ) {
         Text("تنظیمات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Button(onClick = onCapMonster, modifier = Modifier.fillMaxWidth()) {
-            Text("تنظیمات CapMonster (حل CAPTCHA)")
+            Text("CapMonster (API Key و CAPTCHA)")
         }
         OutlinedButton(onClick = onAbout, modifier = Modifier.fillMaxWidth()) {
             Text("درباره ما")
@@ -190,8 +213,7 @@ private fun AboutUsScreen(onBack: () -> Unit) {
                     ) { Text("کپی شماره") }
                     OutlinedButton(
                         onClick = {
-                            val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone"))
-                            context.startActivity(intent)
+                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
                         },
                         modifier = Modifier.weight(1f),
                     ) { Text("تماس") }
@@ -200,12 +222,4 @@ private fun AboutUsScreen(onBack: () -> Unit) {
         }
         OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("بازگشت") }
     }
-}
-
-private fun sectionDescription(section: String): String = when (section) {
-    "پروفایل‌ها" -> "ساخت، ویرایش، ورود JSON/CSV و مدیریت مدارک."
-    "مرورگر" -> "فرم سایت، پر کردن، snapshot هر متقاضی، CapMonster."
-    "زمان‌بندی" -> "Submit در ساعت/دقیقه/ثانیه دقیق + خروجی Action."
-    "تنظیمات" -> "CapMonster و درباره ما."
-    else -> "نمای کلی برنامه."
 }
