@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Keep system trust anchors. Do not disable TLS validation.
+  cleartext is only allowed for AIA intermediate downloads over http:// (CA Issuer URLs),
+  not for the appointment form (HTTPS).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <!-- Form host: system CAs only (chain repair is done in SecureSsl / OkHttp). -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">gsia.gov.af</domain>
+        <domain includeSubdomains="true">ivsf.gsia.gov.af</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+
+    <!-- CapMonster API -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">capmonster.cloud</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>
