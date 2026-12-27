@@ -10,10 +10,6 @@ enum class RequestStatus { READY, SENDING, WAITING, SUCCEEDED, FAILED, TIMEOUT, 
 @Serializable
 data class StatusChange(val status: RequestStatus, val at: Long)
 
-/**
- * One captcha request in the report. Deliberately contains NO API key, NO token and NO personal
- * data: only ids that tie it to the profile / appointment request and the target host.
- */
 @Serializable
 data class CaptchaRequestRecord(
     val id: String,
@@ -31,14 +27,11 @@ data class CaptchaRequestRecord(
     val transitions: List<StatusChange> = emptyList(),
 )
 
-/** Ties every operation to the active profile and its appointment request. */
 data class RequestContext(val profileId: String, val appointmentRequestId: String)
 
 data class PollingConfig(
-    /** Docs: poll no more often than every 2 seconds. */
     val firstDelayMs: Long = 2_000,
     val intervalMs: Long = 3_000,
-    /** Docs: limit is 120 getTaskResult requests per task. We stay well below it. */
     val maxPolls: Int = 100,
     val maxConsecutiveTransientErrors: Int = 3,
 )
@@ -50,7 +43,16 @@ sealed interface SolveOutcome {
         val solution: JsonObject,
         val cost: Double?,
     ) : SolveOutcome {
-        val token: String? get() = solution["token"]?.jsonPrimitive?.contentOrNull
+        /**
+         * CapMonster fields:
+         * - Turnstile: solution.token
+         * - reCAPTCHA v2: solution.gRecaptchaResponse
+         */
+        val token: String?
+            get() = solution["token"]?.jsonPrimitive?.contentOrNull
+                ?: solution["gRecaptchaResponse"]?.jsonPrimitive?.contentOrNull
+                ?: solution["g-recaptcha-response"]?.jsonPrimitive?.contentOrNull
+
         val userAgent: String? get() = solution["userAgent"]?.jsonPrimitive?.contentOrNull
         override fun toString() = "Success(recordId=$recordId, taskId=$taskId, cost=$cost, solution=<redacted>)"
     }
