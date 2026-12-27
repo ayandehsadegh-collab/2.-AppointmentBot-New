@@ -12,8 +12,27 @@ android {
         applicationId = "com.appointmentbot"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 42
+        versionName = "0.1.42"
+    }
+    signingConfigs {
+        create("appDebug") {
+            // Stable keystore committed as base64; CI / local decode to this path.
+            val ks = file("keystore/appointmentbot-debug.jks")
+            if (ks.exists()) {
+                storeFile = ks
+                storePassword = "android"
+                keyAlias = "appointmentbot"
+                keyPassword = "android"
+            }
+        }
+    }
+    buildTypes {
+        getByName("debug") {
+            isDebuggable = true
+            signingConfig = signingConfigs.findByName("appDebug")
+                ?: signingConfigs.getByName("debug")
+        }
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -21,11 +40,16 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
     testOptions { unitTests.isReturnDefaultValues = true }
 }
 
-// Unit tests must pass before a debug APK is assembled (CI runs :app:assembleDebug).
 tasks.matching { it.name == "assembleDebug" }.configureEach { dependsOn("testDebugUnitTest") }
+
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.activity:activity-compose:1.9.3")
