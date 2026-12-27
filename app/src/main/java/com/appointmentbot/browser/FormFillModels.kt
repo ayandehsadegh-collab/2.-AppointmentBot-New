@@ -52,28 +52,24 @@ object FormFillPlanner {
                 )
             } else {
                 val raw = fieldValues[m.profileField].orEmpty().trim()
-                val isDob = m.profileField == "dateOfBirth" || m.htmlName == "date_of_birth" ||
-                    m.inputType == "date" && m.htmlName.contains("birth", ignoreCase = true)
-                val valueForSite = if (isDob || m.inputType == "date") {
-                    BirthDateFormat.toSiteFormat(raw) ?: raw
-                } else raw
-
+                val isDob = m.profileField == "dateOfBirth" || m.htmlName == "date_of_birth"
+                val isDate = m.inputType == "date" || isDob
+                val siteVal = if (isDate) BirthDateFormat.toSiteFormat(raw) else null
                 val status = when {
                     raw.isBlank() && m.required -> FillStatus.MISSING_VALUE
                     raw.isBlank() -> FillStatus.NEEDS_REVIEW
-                    isDob && BirthDateFormat.toSiteFormat(raw) == null -> FillStatus.INVALID
-                    m.inputType == "date" && !isDob && BirthDateFormat.toSiteFormat(raw) == null &&
-                        !ISO_DATE.matches(raw) -> FillStatus.INVALID
+                    isDate && siteVal == null -> FillStatus.INVALID
                     m.inputType == "email" && raw.isNotBlank() && !EMAIL.matches(raw) -> FillStatus.INVALID
                     else -> FillStatus.OK
                 }
+                val shown = siteVal ?: raw.ifBlank { "—" }
                 FillPreviewRow(
                     profileField = m.profileField,
                     htmlName = m.htmlName,
                     htmlId = m.htmlId,
                     inputType = m.inputType,
                     rawValue = raw,
-                    displayValue = if (status == FillStatus.OK && valueForSite.isNotBlank()) valueForSite else raw.ifBlank { "—" },
+                    displayValue = shown,
                     status = status,
                     required = m.required,
                 )
@@ -87,20 +83,15 @@ object FormFillPlanner {
         )
     }
 
-    /** JS that sets form fields using site-ready values (dates as yy/mm/dd). */
     fun buildFillJavaScript(plan: FillPlan): String {
         val pairs = plan.rows.filter {
             (it.status == FillStatus.OK || it.status == FillStatus.NEEDS_REVIEW) &&
                 it.inputType != "file" && it.displayValue.isNotBlank() && it.displayValue != "—"
         }
         val items = pairs.joinToString(",") { row ->
-            val v = if (row.profileField == "dateOfBirth" || row.htmlName == "date_of_birth") {
+            val v = if (row.profileField == "dateOfBirth" || row.htmlName == "date_of_birth" || row.inputType == "date") {
                 BirthDateFormat.toSiteFormat(row.rawValue) ?: row.displayValue
-            } else if (row.inputType == "date") {
-                BirthDateFormat.toSiteFormat(row.rawValue) ?: row.displayValue
-            } else {
-                row.displayValue
-            }
+            } else row.displayValue
             "{name:'${escapeJs(row.htmlName)}',id:'${escapeJs(row.htmlId)}',value:'${escapeJs(v)}'}"
         }
         return """
@@ -144,6 +135,5 @@ object FormFillPlanner {
             .replace("\n", "\\n")
             .replace("\r", "")
 
-    private val ISO_DATE = Regex("^\\d{4}-\\d{2}-\\d{2}$")
     private val EMAIL = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
 }
