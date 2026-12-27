@@ -9,11 +9,12 @@ android {
     namespace = "com.appointmentbot"
     compileSdk = 34
     defaultConfig {
-        applicationId = "com.appointmentbot.app"
+        // Fresh id avoids signature conflict with older installs
+        applicationId = "com.appointmentbot.ivsf2026"
         minSdk = 26
         targetSdk = 33
-        versionCode = 62
-        versionName = "1.0.2"
+        versionCode = 70
+        versionName = "1.0.3"
     }
     buildTypes {
         getByName("debug") {
@@ -40,9 +41,6 @@ android {
     }
     testOptions { unitTests.isReturnDefaultValues = true }
 }
-
-// Do NOT block APK production on unit tests (tests still run in CI separately if desired)
-// tasks.matching { it.name == "assembleDebug" }.configureEach { dependsOn("testDebugUnitTest") }
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
